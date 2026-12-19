@@ -74,7 +74,7 @@ void main() {
 
   vec3 color = base * (0.05 + 1.2 * day);
 
-  vec3 cityGlow = vec3(1.0, 0.70, 0.34) * cityMap * (0.12 + 0.88 * night) * 1.6;
+  vec3 cityGlow = vec3(1.0, 0.70, 0.34) * cityMap * smoothstep(0.08, 0.55, night) * 1.6;
   color += cityGlow;
 
   float cloud = aetherFbm(uv * vec2(9.0, 4.5) + vec2(uTime * 0.0022, uTime * 0.0004));

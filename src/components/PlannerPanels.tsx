@@ -146,7 +146,7 @@ export function KesslerPanel({ world, snapshot }: PlannerProps) {
       <button className="danger-btn" onClick={() => world.triggerKesslerBreakup()}>
         TRIGGER HYPERVELOCITY BREAKUP
       </button>
-      <div className="hint-note">FRAGMENTS CONSERVE MOMENTUM · SPATIAL-GRID IMPACT DETECTION · 28 km KILL RADIUS</div>
+      <div className="hint-note">FRAGMENTS CONSERVE MOMENTUM · SPATIAL-GRID IMPACT DETECTION · 60 km CONJUNCTION RADIUS</div>
     </Panel>
   );
 }
