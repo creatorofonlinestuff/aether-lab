@@ -1,5 +1,5 @@
-import type { Snapshot } from '../sim/world';
-import { fmt, fmtKm, fmtLat, fmtLon } from '../ui/format';
+﻿import type { Snapshot } from '../sim/world';
+import { fmt, fmtDeg, fmtKm, fmtLat, fmtLon } from '../ui/format';
 import { Panel } from './Panel';
 
 interface TelemetryPanelProps {
@@ -44,9 +44,9 @@ export function TelemetryPanel({ snapshot }: TelemetryPanelProps) {
             <div className="tel-section-label">OSCULATING ELEMENTS</div>
             <Row label="SEMI-MAJOR" value={fmtKm(sat.aKm, 1)} />
             <Row label="ECCENTRICITY" value={sat.e.toFixed(6)} />
-            <Row label="INCLINATION" value={`${sat.inclinationDeg.toFixed(3)}°`} />
-            <Row label="RAAN" value={`${sat.raanDeg.toFixed(3)}°`} />
-            <Row label="ARGP" value={`${sat.argpDeg.toFixed(3)}°`} />
+            <Row label="INCLINATION" value={fmtDeg(sat.inclinationDeg)} />
+            <Row label="RAAN" value={fmtDeg(sat.raanDeg)} />
+            <Row label="ARGP" value={fmtDeg(sat.argpDeg)} />
             <Row label="PERIOD" value={`${sat.periodMin.toFixed(2)} min`} />
           </div>
           <div className="tel-section">

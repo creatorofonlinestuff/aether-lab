@@ -50,8 +50,9 @@ export function segmentOccludedBySphere(p: Vec3, q: Vec3, radiusKm = R_EARTH): b
   const sqrtDisc = Math.sqrt(discriminant);
   const t1 = (-b - sqrtDisc) / (2 * a);
   const t2 = (-b + sqrtDisc) / (2 * a);
-  const eps = 1e-4;
-  if ((t1 > eps && t1 < 1 - eps) || (t2 > eps && t2 < 1 - eps)) return true;
+  const tEnter = Math.max(0, Math.min(t1, t2));
+  const tExit = Math.min(1, Math.max(t1, t2));
+  if (tExit - tEnter > 0.02) return true;
   const mid = [p[0] + d[0] / 2, p[1] + d[1] / 2, p[2] + d[2] / 2] as Vec3;
   return dot(mid, mid) < radiusKm * radiusKm;
 }

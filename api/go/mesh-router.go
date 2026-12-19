@@ -84,8 +84,9 @@ func SegmentOccluded(p, q [3]float64, radius float64) bool {
 	sd := math.Sqrt(disc)
 	t1 := (-b - sd) / (2 * a)
 	t2 := (-b + sd) / (2 * a)
-	const eps = 1e-4
-	if (t1 > eps && t1 < 1-eps) || (t2 > eps && t2 < 1-eps) {
+	tEnter := math.Max(0, math.Min(t1, t2))
+	tExit := math.Min(1, math.Max(t1, t2))
+	if tExit-tEnter > 0.02 {
 		return true
 	}
 	mid := [3]float64{p[0] + d[0]/2, p[1] + d[1]/2, p[2] + d[2]/2}

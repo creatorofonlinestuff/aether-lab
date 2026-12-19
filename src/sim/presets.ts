@@ -1,4 +1,4 @@
-import { DEG } from './constants';
+﻿import { DEG } from './constants';
 import { makeSat, navicConstellation, walkerDeltaConstellation, type MissionSat } from './constellations';
 
 export type PresetId = 'navic' | 'leo-mesh' | 'hohmann' | 'kessler';
@@ -13,6 +13,7 @@ export interface PresetConfig {
   islRangeKm: number;
   routeChain: string[];
   cameraDistance: number;
+  defaultWarp: number;
   build: (epoch: number) => MissionSat[];
 }
 
@@ -38,7 +39,8 @@ export const PRESETS: PresetConfig[] = [
     accent: '#f5a742',
     islRangeKm: 50000,
     routeChain: ['sdsc', 'svalbard'],
-    cameraDistance: 82,
+    cameraDistance: 55,
+    defaultWarp: 600,
     build: navicConstellation,
   },
   {
@@ -51,6 +53,7 @@ export const PRESETS: PresetConfig[] = [
     islRangeKm: 4200,
     routeChain: ['gurugram', 'newyork', 'tokyo'],
     cameraDistance: 17,
+    defaultWarp: 120,
     build: (epoch) => walkerDeltaConstellation(6, 20, 550, 53, epoch),
   },
   {
@@ -63,6 +66,7 @@ export const PRESETS: PresetConfig[] = [
     islRangeKm: 6000,
     routeChain: ['sdsc', 'kourou'],
     cameraDistance: 30,
+    defaultWarp: 120,
     build: hohmannMission,
   },
   {
@@ -74,7 +78,8 @@ export const PRESETS: PresetConfig[] = [
     accent: '#ff5c7a',
     islRangeKm: 3500,
     routeChain: ['gurugram', 'tokyo'],
-    cameraDistance: 16,
+    cameraDistance: 18,
+    defaultWarp: 600,
     build: kesslerMission,
   },
 ];

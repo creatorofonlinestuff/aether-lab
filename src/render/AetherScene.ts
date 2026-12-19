@@ -279,7 +279,7 @@ export class AetherScene {
   }
 
   private focusPreset(): void {
-    const presets: Record<string, number> = { navic: 82, 'leo-mesh': 17, hohmann: 30, kessler: 16 };
+    const presets: Record<string, number> = { navic: 55, 'leo-mesh': 17, hohmann: 30, kessler: 18 };
     const distance = presets[this.world.presetId] ?? 20;
     this.camera.position.set(distance * 0.62, distance * 0.34, distance * 0.72);
     this.controls.target.set(0, 0, 0);
@@ -426,9 +426,9 @@ export class AetherScene {
       this.islPositions[base + 4] = this.tempVec2.y;
       this.islPositions[base + 5] = this.tempVec2.z;
       const t = Math.min(1, link.distanceKm / Math.max(this.world.islRangeKm, 1));
-      const r = 0.15 + 0.55 * t;
-      const g = 0.95 - 0.35 * t;
-      const bl = 0.95 - 0.6 * t;
+      const r = 0.05 + 0.15 * t;
+      const g = 0.85 - 0.1 * t;
+      const bl = 0.9 - 0.55 * t;
       this.islColors[base] = r;
       this.islColors[base + 1] = g;
       this.islColors[base + 2] = bl;

@@ -111,6 +111,7 @@ export class MissionWorld {
     const preset = presetById(id);
     this.presetId = id;
     this.clock = 0;
+    this.warp = preset.defaultWarp;
     this.sats = preset.build(this.clock);
     this.debris = [];
     this.selectedId = this.sats[0]?.id ?? '';
@@ -271,7 +272,7 @@ export class MissionWorld {
       }
       debrisPositions.push({ d, p });
     }
-    const hitRadiusKm = 28;
+    const hitRadiusKm = 60;
     let triggered = 0;
     for (const sat of this.sats) {
       if (!sat.alive || triggered >= 2) continue;
@@ -282,6 +283,7 @@ export class MissionWorld {
       );
       if (!hit) continue;
       sat.alive = false;
+      hit.d.alive = false;
       triggered++;
       this.collisions++;
       const el = elementsAtTime(sat.orbit, this.clock);

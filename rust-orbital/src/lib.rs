@@ -116,8 +116,9 @@ pub fn segment_hits_sphere(p: [f64; 3], q: [f64; 3], radius: f64) -> bool {
     let sd = disc.sqrt();
     let t1 = (-b - sd) / (2.0 * a);
     let t2 = (-b + sd) / (2.0 * a);
-    let eps = 1e-4;
-    if (t1 > eps && t1 < 1.0 - eps) || (t2 > eps && t2 < 1.0 - eps) {
+    let t_enter = 0.0f64.max(t1.min(t2));
+    let t_exit = 1.0f64.min(t1.max(t2));
+    if t_exit - t_enter > 0.02 {
         return true;
     }
     let mid = [p[0] + d[0] / 2.0, p[1] + d[1] / 2.0, p[2] + d[2] / 2.0];

@@ -22,3 +22,9 @@ export const fmtTime = (seconds: number): string => {
 };
 
 export const pad2 = (n: number): string => String(n).padStart(2, '0');
+
+export const fmtDeg = (x: number, digits = 3): string => {
+  const v = ((x % 360) + 360) % 360;
+  const rounded = Number(v.toFixed(digits));
+  return `${(rounded >= 360 ? 0 : v).toFixed(digits)}°`;
+};
