@@ -6,7 +6,7 @@ A zero-cost, polyglot mission-control platform: a custom Three.js Earth with day
 terminator lighting, Keplerian trajectory rendering, optical inter-satellite links and
 a Rust/Wasm physics kernel backed by Go and Python serverless functions.
 
-Live: **https://aether-lab-ten.vercel.app** · Repo: _pending GitHub creation_
+Live: **https://aether-lab-ten.vercel.app** · Repo: **https://github.com/creatorofonlinestuff/aether-lab**
 
 ## Mission presets
 
