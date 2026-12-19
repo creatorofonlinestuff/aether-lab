@@ -1,0 +1,80 @@
+# AetherLab - Project AGENTS.md
+
+Scope: this file documents the aether-lab repository for agent sessions.
+It supplements the global AGENTS.md.
+
+## What this repository is
+
+AetherLab is a real-time orbital mechanics, satellite constellation and
+laser-mesh simulator. It is a Vite + React + TypeScript SPA with Three.js
+rendering, plus Go and Python Vercel serverless functions and a Rust/Wasm
+physics kernel.
+
+## Routes and API contracts
+
+Frontend routes: single page (`/`), four mission presets rendered client-side.
+
+| Route | Runtime | Contract |
+| --- | --- | --- |
+| `POST /api/go/mesh-router` | Go (`api/go/mesh-router.go`) | `{ from: {id, pos[3]}, to: {id, pos[3]}, satellites: [{id, pos[3]}], maxRangeKm }` -> `{ reachable, path[], totalKm, latencyMs, legs[] }` (ECEF km) |
+| `POST /api/py/launch_optimizer` | Python (`api/py/launch_optimizer.py`) | `{ inclinationDeg, latitudeDeg, targetAltitudeKm, stages: [{ispSeconds, wetMassKg, dryMassKg}] }` -> `{ azimuthDeg, stageDeltaVKmS[], totalDeltaVKmS, hohmann, biElliptic, feasible, note }` |
+
+Both endpoints are optional at runtime: the client falls back to the
+TypeScript implementation (`src/api/remote.ts` guards with AbortController,
+1.2 s timeout and schema validation).
+
+Static asset: `/wasm/aether_orbital.wasm` served with `application/wasm`.
+
+## Environment variables
+
+No variables are required. See `.env.example` for optional overrides
+(`VITE_EDGE_BASE_URL`, `VITE_DEBRIS_CAP`) and CLI-only deployment credentials
+(`VERCEL_TOKEN`, `GH_TOKEN`). Never commit real values.
+
+## Build and test pipeline (4 languages)
+
+```powershell
+npm install
+npm run dev            # Vite dev server
+npx tsc --noEmit       # TypeScript typecheck (tsc -b in build)
+npx vitest run         # TypeScript simulation + DSL + routing tests
+npm run build          # production bundle
+
+# Rust/Wasm kernel
+cd rust-orbital
+cargo test                                   # native unit tests
+cargo build --target wasm32-unknown-unknown --release
+# copy target/wasm32-unknown-unknown/release/aether_orbital.wasm to ../public/wasm/
+
+# Go edge router (from repo root)
+go test ./...
+
+# Python optimizer
+python -m pytest tests/python -q
+```
+
+On Windows without MSVC, install the GNU Rust toolchain:
+`rustup toolchain install stable-x86_64-pc-windows-gnu` and run
+`cargo +stable-x86_64-pc-windows-gnu test`.
+
+## Deployment
+
+```powershell
+vercel link --yes
+vercel --prod
+```
+
+Project name: `aether-lab`. Framework preset: Vite. Output: `dist`.
+Vercel CLI auth is separate from app runtime; no secrets are baked in.
+
+## GitHub
+
+`gh repo create aether-lab --public --source=. --remote=origin --push`
+(falls back to manual instructions when `gh` is not authenticated).
+
+## Conventions
+
+- Units: km, seconds, km/s; angles radians internally, degrees in UI.
+- Physics must stay deterministic and testable without a browser.
+- Rust/Wasm is optional at runtime; TypeScript is the always-available fallback.
+- Keep heavy loops out of React render; UI snapshots at ~7 Hz from `MissionWorld`.

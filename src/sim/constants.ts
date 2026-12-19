@@ -1,0 +1,11 @@
+export const MU_EARTH = 398600.4418;
+export const R_EARTH = 6378.137;
+export const J2 = 1.08262668e-3;
+export const C_LIGHT_KM_S = 299792.458;
+export const EARTH_ROTATION_RAD_S = 7.2921159e-5;
+export const SECONDS_PER_DAY = 86400;
+export const DEG = Math.PI / 180;
+export const RAD = 180 / Math.PI;
+export const TWO_PI = Math.PI * 2;
+export const G0 = 9.80665;
+export const SIDEREAL_DAY_S = 86164.0905;

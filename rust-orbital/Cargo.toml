@@ -1,0 +1,14 @@
+[package]
+name = "aether-orbital"
+version = "0.1.0"
+edition = "2021"
+description = "AetherLab high-performance orbital mechanics, J2 perturbation, drag and collision kernel compiled to WebAssembly."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
