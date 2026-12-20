@@ -1,4 +1,4 @@
-import { useState } from 'react';
+﻿import { useEffect, useState } from 'react';
 import type { MissionWorld, Snapshot } from '../sim/world';
 import { analyzeMargins, type CopilotPatch, type CopilotResult } from '../sim/gncCopilot';
 import { copilotViaPython, monteCarloViaGo } from '../api/remote';
@@ -7,6 +7,7 @@ import { elementsAtTime, stateFromElements } from '../sim/orbit';
 import { samplePath } from '../sim/constellations';
 import { norm, type Vec3 } from '../sim/vec';
 import { useCanvas } from '../ui/useLiveCanvas';
+import { clearMonteCarloOverlay, setMonteCarloOverlay } from '../state/mcOverlay';
 import { Panel } from './Panel';
 
 interface GncCopilotPanelProps {
@@ -69,6 +70,8 @@ export function GncCopilotPanel({ world, snapshot, onInsertPatch }: GncCopilotPa
   const [sigmaVel, setSigmaVel] = useState(0.0008);
   const [mc, setMc] = useState<McView | null>(null);
 
+  useEffect(() => () => clearMonteCarloOverlay(), []);
+
   const analyze = async () => {
     const input = {
       propellantKg: propellant,
@@ -108,6 +111,8 @@ export function GncCopilotPanel({ world, snapshot, onInsertPatch }: GncCopilotPa
       dt: input.dt,
       seed: input.seed,
     });
+    const localBasis = tangentBasis(local.mean);
+    setMonteCarloOverlay({ center: local.mean, u: localBasis.u, v: localBasis.v, semiMajorKm: local.ellipse.semiMajor3SigmaKm, semiMinorKm: local.ellipse.semiMinor3SigmaKm });
     setMc({
       semiMajor: local.ellipse.semiMajor3SigmaKm,
       semiMinor: local.ellipse.semiMinor3SigmaKm,
@@ -120,6 +125,8 @@ export function GncCopilotPanel({ world, snapshot, onInsertPatch }: GncCopilotPa
     });
     const remote = await monteCarloViaGo(input);
     if (remote) {
+      const remoteBasis = tangentBasis(remote.mean);
+      setMonteCarloOverlay({ center: remote.mean, u: remoteBasis.u, v: remoteBasis.v, semiMajorKm: remote.semiMajor3SigmaKm, semiMinorKm: remote.semiMinor3SigmaKm });
       setMc({
         semiMajor: remote.semiMajor3SigmaKm,
         semiMinor: remote.semiMinor3SigmaKm,

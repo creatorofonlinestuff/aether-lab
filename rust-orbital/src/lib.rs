@@ -798,3 +798,161 @@ mod gnc_tests {
         assert!(prev < v0 * 1e-4, "final {prev} initial {v0}");
     }
 }
+
+// ---------------- adaptive Dormand-Prince RK45 ----------------
+
+const DP_C: [f64; 7] = [0.0, 1.0 / 5.0, 3.0 / 10.0, 4.0 / 5.0, 8.0 / 9.0, 1.0, 1.0];
+
+/// One Dormand-Prince 5(4) step: returns the 5th-order state and the
+/// tolerance-normalized error estimate.
+pub fn dp_step<F: Fn(f64, &[f64]) -> Vec<f64>>(f: &F, t: f64, y: &[f64], dt: f64, tolerance: f64) -> (Vec<f64>, f64) {
+    const A: [[f64; 6]; 7] = [
+        [0.0; 6],
+        [1.0 / 5.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        [3.0 / 40.0, 9.0 / 40.0, 0.0, 0.0, 0.0, 0.0],
+        [44.0 / 45.0, -56.0 / 15.0, 32.0 / 9.0, 0.0, 0.0, 0.0],
+        [19372.0 / 6561.0, -25360.0 / 2187.0, 64448.0 / 6561.0, -212.0 / 729.0, 0.0, 0.0],
+        [9017.0 / 3168.0, -355.0 / 33.0, 46732.0 / 5247.0, 49.0 / 176.0, -5103.0 / 18656.0, 0.0],
+        [35.0 / 384.0, 0.0, 500.0 / 1113.0, 125.0 / 192.0, -2187.0 / 6784.0, 11.0 / 84.0],
+    ];
+    const B: [f64; 7] = [35.0 / 384.0, 0.0, 500.0 / 1113.0, 125.0 / 192.0, -2187.0 / 6784.0, 11.0 / 84.0, 0.0];
+    const B_ERR: [f64; 7] = [
+        35.0 / 384.0 - 5179.0 / 57600.0,
+        0.0,
+        500.0 / 1113.0 - 7571.0 / 16695.0,
+        125.0 / 192.0 - 393.0 / 640.0,
+        -2187.0 / 6784.0 + 92097.0 / 339200.0,
+        11.0 / 84.0 - 187.0 / 2100.0,
+        -1.0 / 40.0,
+    ];
+    let mut k: Vec<Vec<f64>> = Vec::with_capacity(7);
+    for stage in 0..7 {
+        let yi: Vec<f64> = y
+            .iter()
+            .enumerate()
+            .map(|(j, value)| {
+                let sum: f64 = (0..stage).map(|s| A[stage][s] * k[s][j]).sum();
+                value + dt * sum
+            })
+            .collect();
+        k.push(f(t + DP_C[stage] * dt, &yi));
+    }
+    let n = y.len();
+    let mut next = vec![0.0f64; n];
+    let mut error_sq = 0.0;
+    for j in 0..n {
+        let mut sum5 = 0.0;
+        let mut sum_err = 0.0;
+        for s in 0..7 {
+            sum5 += B[s] * k[s][j];
+            sum_err += B_ERR[s] * k[s][j];
+        }
+        next[j] = y[j] + dt * sum5;
+        let scale = tolerance * (1.0 + y[j].abs());
+        error_sq += ((dt * sum_err) / scale).powi(2);
+    }
+    (next, (error_sq / n as f64).sqrt())
+}
+
+pub struct Rk45Outcome {
+    pub y: Vec<f64>,
+    pub steps: usize,
+    pub rejected: usize,
+}
+
+/// Adaptive Dormand-Prince integration from t0 to t1 (t1 > t0).
+pub fn integrate_rk45<F: Fn(f64, &[f64]) -> Vec<f64>>(
+    f: F,
+    y0: &[f64],
+    t0: f64,
+    t1: f64,
+    tolerance: f64,
+    max_step: f64,
+) -> Rk45Outcome {
+    let mut t = t0;
+    let mut y = y0.to_vec();
+    let mut dt = max_step.min(t1 - t0).max(1e-12);
+    let mut steps = 0usize;
+    let mut rejected = 0usize;
+    while t < t1 - 1e-14 && steps < 500_000 {
+        if t + dt > t1 {
+            dt = t1 - t;
+        }
+        let (candidate, error) = dp_step(&f, t, &y, dt, tolerance);
+        steps += 1;
+        if error > 1.0 {
+            rejected += 1;
+            dt *= (0.9 * error.powf(-0.2)).clamp(0.2, 0.5);
+            if dt < 1e-12 {
+                break;
+            }
+            continue;
+        }
+        t += dt;
+        y = candidate;
+        let factor = (0.9 * error.max(1e-12).powf(-0.2)).clamp(0.2, 5.0);
+        dt = (dt * factor).min(max_step);
+    }
+    Rk45Outcome { y, steps, rejected }
+}
+
+/// Exported wasm helper: integrate a CR3BP state in place with adaptive RK45.
+#[no_mangle]
+pub extern "C" fn aether_rk45_cr3bp(y_ptr: *mut f64, t_end: f64, tolerance: f64, max_step: f64) -> u32 {
+    if y_ptr.is_null() {
+        return 0;
+    }
+    let y0 = unsafe { std::slice::from_raw_parts(y_ptr, 6).to_vec() };
+    let outcome = integrate_rk45(
+        |_t, y| cr3bp_derivative(y, 0.0121505856),
+        &y0,
+        0.0,
+        t_end,
+        tolerance,
+        max_step,
+    );
+    unsafe { std::slice::from_raw_parts_mut(y_ptr, 6).copy_from_slice(&outcome.y) };
+    outcome.steps as u32
+}
+
+#[cfg(test)]
+mod adaptive_tests {
+    use super::*;
+
+    fn cr3bp_initial() -> Vec<f64> {
+        let mu = 0.0121505856;
+        let x0 = -mu + (R_EARTH + 200.0) / 384400.0;
+        let vy = 10.8936 / (384400.0 / 375190.0) - x0;
+        vec![x0, 0.0, 0.0, 0.0, vy, 0.0]
+    }
+
+    #[test]
+    fn rk45_conserves_the_jacobi_constant() {
+        let mu = 0.0121505856;
+        let y0 = cr3bp_initial();
+        let c0 = jacobi_constant(&y0, mu);
+        let result = integrate_rk45(|_t, y| cr3bp_derivative(y, mu), &y0, 0.0, 1.5, 1e-10, 0.01);
+        let c1 = jacobi_constant(&result.y, mu);
+        assert!(((c1 - c0) / c0).abs() < 1e-8, "jacobi drift {}", ((c1 - c0) / c0).abs());
+        assert!(result.steps > 10);
+    }
+
+    #[test]
+    fn rk45_tighter_tolerance_takes_more_steps() {
+        let mu = 0.0121505856;
+        let y0 = cr3bp_initial();
+        let loose = integrate_rk45(|_t, y| cr3bp_derivative(y, mu), &y0, 0.0, 0.5, 1e-6, 0.05);
+        let tight = integrate_rk45(|_t, y| cr3bp_derivative(y, mu), &y0, 0.0, 0.5, 1e-11, 0.05);
+        assert!(tight.steps >= loose.steps, "tight {} loose {}", tight.steps, loose.steps);
+    }
+
+    #[test]
+    fn dp_step_is_far_more_accurate_than_euler() {
+        // y' = y, exact y(t) = e^t
+        let f = |_t: f64, y: &[f64]| vec![y[0]];
+        let (rk, _) = dp_step(&f, 0.0, &[1.0], 1.0, 1e-9);
+        let euler = 1.0 + 1.0;
+        let exact = std::f64::consts::E;
+        assert!((rk[0] - exact).abs() < (euler - exact).abs() * 1e-3);
+    }
+}

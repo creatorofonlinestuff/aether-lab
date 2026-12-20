@@ -12,6 +12,8 @@ import {
   transferArc,
 } from '../porkchop';
 import { solveLambert } from '../lambert';
+import { buildBurnSequence } from '../porkchop';
+import { parseBurnScript } from '../burnSequencer';
 import { MU_EARTH } from '../constants';
 import { norm, sub } from '../vec';
 
@@ -139,5 +141,32 @@ describe('marching-squares contours', () => {
 
   it('returns nothing when the level is outside the grid range', () => {
     expect(contourSegments([[0, 1], [1, 2]], 99)).toHaveLength(0);
+  });
+});
+
+describe('multi-burn sequence planner', () => {
+  it('splits a window into a parseable departure / trim / arrival sequence', () => {
+    const result = computePorkchop(marsOptions);
+    expect(result.best).not.toBeNull();
+    if (!result.best) return;
+    const sequence = buildBurnSequence(result.best, 'mars');
+    expect(sequence).toHaveLength(3);
+    expect(sequence[0].deltaVMs).toBe(Math.round(result.best.dv1KmS * 1000));
+    expect(sequence[2].command).toContain('BURN RETROGRADE');
+    const parsed = parseBurnScript(sequence.map((s) => s.command).join('\n'));
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.commands).toHaveLength(3);
+    expect(parsed.commands[0].at).toBeLessThan(parsed.commands[1].at);
+    expect(parsed.commands[1].at).toBeLessThan(parsed.commands[2].at);
+    const total = sequence.reduce((sum, step) => sum + step.deltaVMs, 0);
+    expect(total).toBeGreaterThan(0);
+  });
+
+  it('labels the lunar sequence with TLI and lunar capture', () => {
+    const result = computePorkchop({ target: 'moon', departureStartDay: 0, departureEndDay: 14, arrivalStartDay: 1, arrivalEndDay: 10, steps: 16, maxTofDays: 8 });
+    if (!result.best) return;
+    const sequence = buildBurnSequence(result.best, 'moon');
+    expect(sequence[0].label).toBe('TRANSLUNAR INJECTION');
+    expect(sequence[2].label).toBe('LUNAR CAPTURE');
   });
 });

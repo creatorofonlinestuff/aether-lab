@@ -18,6 +18,7 @@ import { segmentOccludedBySphere } from '../sim/meshRouter';
 import { sunDirectionAt } from '../sim/sun';
 import { lunarPointAt, MOON_RADIUS_KM, MOON_SOI_KM } from '../sim/lunar';
 import { uncertainty } from '../state/uncertainty';
+import { ellipsePointsKm, mcOverlay } from '../state/mcOverlay';
 import { clamp } from '../sim/vec';
 import type { Vec3 } from '../sim/vec';
 
@@ -75,6 +76,8 @@ export class AetherScene {
   private soiShell: THREE.Mesh | null = null;
   private lunarPathLine: THREE.Line | null = null;
   private lastLunarVersion = -1;
+  private mcRing: THREE.Line | null = null;
+  private mcVersion = -1;
   private sunLight: THREE.DirectionalLight;
   private packets: THREE.Mesh[] = [];
   private groundMarkers: GroundMarker[] = [];
@@ -695,6 +698,24 @@ export class AetherScene {
       this.covarianceMesh.visible = true;
     } else {
       this.covarianceMesh.visible = false;
+    }
+
+    if (mcOverlay.version !== this.mcVersion) {
+      this.mcVersion = mcOverlay.version;
+      if (this.mcRing) {
+        this.scene.remove(this.mcRing);
+        this.mcRing.geometry.dispose();
+        (this.mcRing.material as THREE.Material).dispose();
+        this.mcRing = null;
+      }
+      const points = ellipsePointsKm(mcOverlay).map((p) => toScene(p));
+      if (points.length > 1) {
+        this.mcRing = new THREE.Line(
+          new THREE.BufferGeometry().setFromPoints(points),
+          new THREE.LineBasicMaterial({ color: 0x7da88a, transparent: true, opacity: 0.85, depthWrite: false }),
+        );
+        this.scene.add(this.mcRing);
+      }
     }
 
     if (this.world.presetId === 'lunar' && selectedPos) {

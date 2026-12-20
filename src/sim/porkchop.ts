@@ -288,3 +288,33 @@ export function contourSegments(grid: number[][], level: number): ContourSegment
 export const targetMu = (target: PorkchopTarget): number => (target === 'mars' ? MU_SUN : MU_EARTH);
 export const targetInnerRadius = (target: PorkchopTarget): number => (target === 'mars' ? AU_KM : EARTH_LEO_RADIUS);
 export const targetOuterRadius = (target: PorkchopTarget): number => (target === 'mars' ? MARS.radiusKm : MOON.radiusKm);
+
+export interface BurnSequenceStep {
+  label: string;
+  command: string;
+  deltaVMs: number;
+}
+
+/** Split a porkchop window into a departure / mid-course / arrival burn sequence. */
+export function buildBurnSequence(cell: PorkchopCell, target: PorkchopTarget): BurnSequenceStep[] {
+  const departure = Math.round(cell.dv1KmS * 1000);
+  const arrival = Math.round(cell.dv2KmS * 1000);
+  const midCourse = Math.round(arrival * 0.12);
+  const arrivalFinal = Math.max(0, arrival - midCourse);
+  const tofSeconds = cell.tofDays * DAY_S;
+  const t0 = 60;
+  const tMid = Math.round(tofSeconds / 2) + t0;
+  const tArrive = Math.round(tofSeconds) + t0;
+  const clock = (seconds: number): string => {
+    const s = Math.max(0, Math.round(seconds));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const sec = s % 60;
+    return `T+${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+  };
+  return [
+    { label: target === 'mars' ? 'TRANS-MARS INJECTION' : 'TRANSLUNAR INJECTION', command: `AT ${clock(t0)} BURN PROGRADE ${departure} m/s;`, deltaVMs: departure },
+    { label: 'MID-COURSE TRIM', command: `AT ${clock(tMid)} BURN PROGRADE ${midCourse} m/s;`, deltaVMs: midCourse },
+    { label: target === 'mars' ? 'MARS ORBIT INSERTION' : 'LUNAR CAPTURE', command: `AT ${clock(tArrive)} BURN RETROGRADE ${arrivalFinal} m/s;`, deltaVMs: arrivalFinal },
+  ];
+}

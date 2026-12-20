@@ -1,6 +1,7 @@
 ﻿import { useMemo, useState, type MouseEvent } from 'react';
 import {
   biEllipticBudget,
+  buildBurnSequence,
   computePorkchop,
   contourSegments,
   hohmannBudget,
@@ -252,13 +253,14 @@ export function PorkchopPanel({ onInsertPatch }: PorkchopPanelProps) {
 
   const hohmann = hohmannBudget(targetMu(target), targetInnerRadius(target), targetOuterRadius(target));
   const biElliptic = biEllipticBudget(targetMu(target), targetInnerRadius(target), targetOuterRadius(target), targetOuterRadius(target) * 3);
+  const sequence = selected ? buildBurnSequence(selected, target) : [];
 
   return (
     <Panel title="Porkchop Plotter" meta={`${result.validCount} SOLUTIONS`}>
       <div className="porkchop-controls">
         <select className="beacon-select" value={target} onChange={(e) => { setTarget(e.target.value as PorkchopTarget); setPinned(null); setHover(null); }}>
-          <option value="mars">EARTH â†’ MARS</option>
-          <option value="moon">LEO â†’ MOON</option>
+          <option value="mars">EARTH → MARS</option>
+          <option value="moon">LEO → MOON</option>
         </select>
         <select className="beacon-select" value={steps} onChange={(e) => setSteps(Number(e.target.value))}>
           <option value={24}>GRID 24²</option>
@@ -292,6 +294,21 @@ export function PorkchopPanel({ onInsertPatch }: PorkchopPanelProps) {
             <div><span>CELL</span><b>{selected.valid ? 'VALID' : 'NO SOLN'}</b></div>
           </div>
           <canvas ref={schematicRef} className="porkchop-schematic" />
+          <div className="tel-section">
+            <div className="tel-section-label">MULTI-BURN SEQUENCE</div>
+            {sequence.map((step) => (
+              <div key={step.label} className="score-row">
+                <span>{step.label} · {step.deltaVMs} m/s</span>
+                <span className="edge-at">{step.command.replace(/^AT /, '')}</span>
+              </div>
+            ))}
+            <div className="console-actions">
+              <button className="ghost-btn" onClick={() => onInsertPatch(sequence.map((step) => step.command).join('\n'))}>
+                ARM SEQUENCE
+              </button>
+            </div>
+          </div>
+
           <div className="console-actions">
             <button className="primary-btn" onClick={() => onInsertPatch(`AT T+00:01:00 BURN PROGRADE ${(selected.dv1KmS * 1000).toFixed(1)} m/s;`)}>
               SEND Δv TO FLIGHT COMPUTER
