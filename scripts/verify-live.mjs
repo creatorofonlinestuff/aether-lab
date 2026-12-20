@@ -1,0 +1,12 @@
+﻿import { chromium } from 'playwright';
+const browser = await chromium.launch();
+const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+const errors = [];
+page.on('pageerror', (error) => errors.push(String(error)));
+await page.goto('https://aether-lab-ten.vercel.app', { waitUntil: 'networkidle', timeout: 60000 });
+await page.waitForTimeout(3500);
+const rail = await page.locator('.director-entry').count();
+const canvas = await page.locator('.scene-view canvas').count();
+await page.screenshot({ path: 'docs/visual-audit/live-production-1440x900.png' });
+console.log(JSON.stringify({ railEntries: rail, sceneCanvases: canvas, pageErrors: errors }, null, 2));
+await browser.close();
