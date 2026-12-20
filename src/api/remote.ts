@@ -1,4 +1,4 @@
-import type { MeshEndpoint, MeshSatellite, RouteResult } from '../sim/meshRouter';
+﻿import type { MeshEndpoint, MeshSatellite, RouteResult } from '../sim/meshRouter';
 import type { LaunchRequest, LaunchResponse } from '../sim/launchOptimizer';
 
 const DEFAULT_TIMEOUT_MS = 1200;
@@ -54,7 +54,7 @@ export async function routeViaGoMesh(
   maxRangeKm: number,
 ): Promise<RouteResult | null> {
   try {
-    const data = await postJson<unknown>('/api/go/mesh-router', { from, to, satellites, maxRangeKm });
+    const data = await postJson<unknown>('/api/go/mesh-router', { from, to, satellites, maxRangeKm }, 8000);
     return validateRoute(data);
   } catch {
     return null;
@@ -63,7 +63,7 @@ export async function routeViaGoMesh(
 
 export async function optimizeViaPython(req: LaunchRequest): Promise<LaunchResponse | null> {
   try {
-    const data = await postJson<Record<string, unknown>>('/api/py/launch_optimizer', req);
+    const data = await postJson<Record<string, unknown>>('/api/py/launch_optimizer', req, 8000);
     if (!isFiniteNumber(data.totalDeltaVKmS) || !isFiniteNumber(data.azimuthDeg as number) && data.azimuthDeg !== null) {
       return null;
     }
@@ -85,7 +85,7 @@ export interface PhaseResponse {
 
 export async function optimalControlViaGo(x1: number, x2: number, dt = 0.002): Promise<PhaseResponse | null> {
   try {
-    const data = await postJson<PhaseResponse>('/api/optimal-control', { x1, x2, dt });
+    const data = await postJson<PhaseResponse>('/api/optimal-control', { x1, x2, dt }, 8000);
     if (!Array.isArray(data.points) || !Array.isArray(data.switchingCurve) || !isFiniteNumber(data.finalTime)) return null;
     return data;
   } catch {
@@ -114,7 +114,7 @@ export async function monteCarloViaGo(input: {
   seed: number;
 }): Promise<MonteCarloResponse | null> {
   try {
-    const data = await postJson<MonteCarloResponse>('/api/monte-carlo', input);
+    const data = await postJson<MonteCarloResponse>('/api/monte-carlo', input, 8000);
     if (!isFiniteNumber(data.semiMajor3SigmaKm) || !Array.isArray(data.samples)) return null;
     return data;
   } catch {
@@ -135,7 +135,7 @@ export async function kalmanViaPython(payload: {
   measurements: { ground: [number, number, number]; rangeKm: number; rangeRateKmS: number; dt: number }[];
 }): Promise<KalmanResponse | null> {
   try {
-    const data = await postJson<KalmanResponse>('/api/py/kalman_orbit', payload);
+    const data = await postJson<KalmanResponse>('/api/py/kalman_orbit', payload, 8000);
     if (!Array.isArray(data.estimate) || !isFiniteNumber(data.positionSigmaKm)) return null;
     return data;
   } catch {
@@ -157,7 +157,7 @@ export interface CopilotResponse {
 
 export async function copilotViaPython(payload: Record<string, number>): Promise<CopilotResponse | null> {
   try {
-    const data = await postJson<CopilotResponse>('/api/py/gnc_copilot', payload);
+    const data = await postJson<CopilotResponse>('/api/py/gnc_copilot', payload, 8000);
     if (!Array.isArray(data.patches) || typeof data.status !== 'string') return null;
     return data;
   } catch {

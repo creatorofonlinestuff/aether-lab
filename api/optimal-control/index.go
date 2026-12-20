@@ -86,6 +86,7 @@ func Simulate(x1, x2, dt float64) Response {
 				switches++
 				controls = append(controls, finalU)
 			}
+			t += math.Abs(x2)
 			x1 = 0
 			x2 = 0
 			break

@@ -43,6 +43,14 @@ func TestBangBangConverges(t *testing.T) {
 	}
 }
 
+func TestBangBangMinTime(t *testing.T) {
+	res := oc.Simulate(10, 0, 0.002)
+	want := 2 * math.Sqrt(10)
+	if math.Abs(res.FinalTime-want) > 0.05 {
+		t.Fatalf("min-time slew should take %.3f s, got %.3f s", want, res.FinalTime)
+	}
+}
+
 func TestOptimalControlSign(t *testing.T) {
 	if oc.OptimalControl(-10, 0) != 1 {
 		t.Fatal("left of origin should accelerate positive")
