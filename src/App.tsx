@@ -6,7 +6,7 @@ import { SceneView } from './components/SceneView';
 import { HudOverlay } from './components/HudOverlay';
 import { EventTicker } from './components/EventTicker';
 import { GroundTrackMap } from './components/GroundTrackMap';
-import { FlightDirectorRail, type DirectorSheetId } from './components/FlightDirectorRail';
+import { FlightDirectorConsole, type DirectorSheetId } from './components/FlightDirectorConsole';
 import { MissionSheets } from './components/MissionSheets';
 import { TooltipProvider } from './components/ui/tooltip';
 import { initOrbitalKernel } from './wasm/orbitalKernel';
@@ -240,7 +240,7 @@ export default function App() {
           <section className="viewport-shell">
             <SceneView world={world} />
             <HudOverlay snapshot={snapshot} />
-            <FlightDirectorRail
+            <FlightDirectorConsole
               active={activeSheet}
               onOpen={(id) => setActiveSheet((current) => (current === id ? null : id))}
               mapOpen={groundTrackOpen}

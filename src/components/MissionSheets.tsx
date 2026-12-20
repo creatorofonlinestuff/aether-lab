@@ -26,7 +26,7 @@ import { DockingHud } from './DockingHud';
 import { ConstellationDesigner } from './ConstellationDesigner';
 import { CislunarPanel } from './CislunarPanel';
 import { CrisisDrillPanel } from './CrisisDrillPanel';
-import type { DirectorSheetId } from './FlightDirectorRail';
+import type { DirectorSheetId } from './FlightDirectorConsole';
 import type { LinkFrameReport } from '../crypto/link';
 
 interface MissionSheetsProps {

@@ -11,6 +11,7 @@ import {
 } from '../sim/crisisDrills';
 import { Badge } from './ui/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui/table';
+import { HowPopover } from './viz/HowPopover';
 import { Panel } from './Panel';
 
 const QUALITY_VARIANT: Record<string, 'ok' | 'amber' | 'danger'> = {
@@ -85,6 +86,18 @@ export function CrisisDrillPanel() {
             tone={state.metrics.thermalMarginC < 10 ? '#ff6b6b' : '#63d6a3'}
           />
           <MetricBar label="EKF CONVERGENCE" value={state.metrics.ekfConvergence} max={100} display={`${state.metrics.ekfConvergence.toFixed(0)} %`} tone="#62d9ef" />
+        </div>
+        <div className="hint-flex">
+          <HowPopover
+            title="Drill score"
+            formula={'S = 0.34 (100 - dv/2.5) + 0.33 (100 T/40) + 0.33 E\nclamp S, dv >= 0, T in [-20, 60], E in [0, 100]'}
+            steps={[
+              'Every decision applies deterministic deltas to dv, thermal margin T and EKF convergence E.',
+              'The three sub-scores are normalized to 0-100 and weighted almost equally.',
+              'A poor branch can burn margin or diverge the filter, lowering the final grade.',
+              'The debrief grades the run and the best score per scenario is kept for the session.',
+            ]}
+          />
         </div>
 
         {state.status === 'active' && step ? (

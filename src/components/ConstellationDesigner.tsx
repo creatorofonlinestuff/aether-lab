@@ -17,6 +17,7 @@ import { Switch } from './ui/switch';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs';
 import { SvgPlot } from './viz/SvgPlot';
+import { HowPopover } from './viz/HowPopover';
 import { Panel } from './Panel';
 
 interface ConstellationDesignerProps {
@@ -113,6 +114,18 @@ export function ConstellationDesigner({ world, snapshot }: ConstellationDesigner
           <div className="hint-note">
             i : T / P / F · RAAN SPACING 360/P · INTER-PLANE PHASE F·360/T · LOADING REPLACES THE LIVE SHELL
           </div>
+          <div className="hint-flex">
+            <HowPopover
+              title="Walker-Delta shell"
+              formula={'Omega_p = 360 deg * p / P\nM(p,s) = 360 deg * s / (T/P) + 360 deg * F * p / T'}
+              steps={[
+                'Spread P planes evenly around the equator: RAAN = p * 360/P.',
+                'Fill each plane with T/P satellites at 360/(T/P) spacing.',
+                'Offset adjacent planes by F * 360/T to set the relative phasing.',
+                'Altitude fixes the semi-major axis a = R + h and the period 2pi sqrt(a^3/mu).',
+              ]}
+            />
+          </div>
         </Panel>
       </TabsContent>
 
@@ -149,6 +162,18 @@ export function ConstellationDesigner({ world, snapshot }: ConstellationDesigner
             <Badge variant="cyan">ψ = {cone.centralAngleDeg.toFixed(2)}°</Badge>
             <Badge variant="outline">CONE @ {(spec.altitudeKm + 6378).toFixed(0)} km</Badge>
           </div>
+          <div className="hint-flex">
+            <HowPopover
+              title="Coverage cone"
+              formula={'psi = acos(R cos(eps) / r) - eps\nA = 2 pi R^2 (1 - cos(psi))'}
+              steps={[
+                'The station sees the satellite when the elevation angle is at least the mask eps.',
+                'Geometry of the Earth-satellite-station triangle gives the central angle psi.',
+                'The spherical cap area follows from psi and the Earth radius.',
+                'Station access counts every satellite above the mask at the current epoch.',
+              ]}
+            />
+          </div>
         </Panel>
       </TabsContent>
 
@@ -162,6 +187,17 @@ export function ConstellationDesigner({ world, snapshot }: ConstellationDesigner
             <div className="stat-cell"><span className="stat-value">{((2 * summary.crosslinks) / Math.max(1, summary.count)).toFixed(1)}</span><span className="stat-label">DEGREE AVG</span></div>
           </div>
           <div className="hint-note">EDGES ARE RANGE-GATED AND EARTH-OCCULTED · SEGMENT-SPHERE TEST AT 6458 km</div>
+          <div className="hint-flex">
+            <HowPopover
+              title="Laser crosslinks"
+              formula={'link  iff  |r_b - r_a| <= range  and  dist(segment, 0) > R_atm\nlatency = |r_b - r_a| / c'}
+              steps={[
+                'Project the Earth centre onto the a-b segment and clamp to the endpoints.',
+                'If the closest approach is inside the atmosphere shell, the laser is occulted.',
+                'Surviving edges are weighted by the speed-of-light one-way latency.',
+              ]}
+            />
+          </div>
         </Panel>
       </TabsContent>
 
@@ -200,6 +236,18 @@ export function ConstellationDesigner({ world, snapshot }: ConstellationDesigner
             <div className="empty-note">ENABLE THE CASCADE TO SCREEN 700 FRAGMENTS OVER 90 MINUTES</div>
           )}
           <div className="hint-note">AVOIDANCE BURN = RADIAL MINIMUM-NORM CORRECTION OVER A 600 s LEAD TIME</div>
+          <div className="hint-flex">
+            <HowPopover
+              title="Cascade screening"
+              formula={'fragments ~ N(momentum-conserving impulses)\ndv = max(0, d_target - d_miss) / t_go\nm_prop = m (1 - exp(-dv / (Isp g0)))'}
+              steps={[
+                'A hypervelocity breakup generates fragments with zero-mean velocity impulses.',
+                'Each fragment is propagated as a two-body orbit against the protected satellites.',
+                'Pairs closer than the screening threshold are counted once and receive a burn.',
+                'The radial burn grows the miss distance over the lead time; propellant follows Tsiolkovsky.',
+              ]}
+            />
+          </div>
         </Panel>
       </TabsContent>
     </Tabs>
