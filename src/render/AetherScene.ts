@@ -15,6 +15,10 @@ import { ecefToEci, elementsAtTime, sampleOrbitPath, stateFromElements } from '.
 import { GROUND_STATIONS, groundStationEcef, type GroundStation } from '../sim/groundStations';
 import { propagateDebris } from '../sim/kessler';
 import { segmentOccludedBySphere } from '../sim/meshRouter';
+import { sunDirectionAt } from '../sim/sun';
+import { lunarPointAt, MOON_RADIUS_KM, MOON_SOI_KM } from '../sim/lunar';
+import { uncertainty } from '../state/uncertainty';
+import { clamp } from '../sim/vec';
 import type { Vec3 } from '../sim/vec';
 
 const KM = 0.001;
@@ -65,6 +69,13 @@ export class AetherScene {
   private debrisPositions = new Float32Array(DEBRIS_CAPACITY * 3);
   private debrisColors = new Float32Array(DEBRIS_CAPACITY * 3);
   private selectedRing: THREE.Mesh;
+  private covarianceMesh: THREE.Mesh;
+  private moonGroup = new THREE.Group();
+  private moonMesh: THREE.Mesh | null = null;
+  private soiShell: THREE.Mesh | null = null;
+  private lunarPathLine: THREE.Line | null = null;
+  private lastLunarVersion = -1;
+  private sunLight: THREE.DirectionalLight;
   private packets: THREE.Mesh[] = [];
   private groundMarkers: GroundMarker[] = [];
   private overlay: HTMLDivElement;
@@ -168,6 +179,24 @@ export class AetherScene {
       new THREE.MeshBasicMaterial({ color: 0xffb454, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false }),
     );
     this.scene.add(this.selectedRing);
+
+    this.covarianceMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(1, 20, 14),
+      new THREE.MeshBasicMaterial({
+        color: 0xc98a5e,
+        wireframe: true,
+        transparent: true,
+        opacity: 0.28,
+        depthWrite: false,
+      }),
+    );
+    this.covarianceMesh.visible = false;
+    this.scene.add(this.covarianceMesh);
+
+    this.sunLight = new THREE.DirectionalLight(0xfff2dd, 2.2);
+    this.scene.add(this.sunLight);
+    this.scene.add(new THREE.AmbientLight(0x3a3026, 1.1));
+    this.buildLunarVisuals();
 
     for (let k = 0; k < 2; k++) {
       const packet = new THREE.Mesh(
@@ -279,11 +308,103 @@ export class AetherScene {
   }
 
   private focusPreset(): void {
-    const presets: Record<string, number> = { navic: 55, 'leo-mesh': 17, hohmann: 30, kessler: 18 };
+    const presets: Record<string, number> = { navic: 55, 'leo-mesh': 17, hohmann: 30, kessler: 18, lunar: 45 };
     const distance = presets[this.world.presetId] ?? 20;
     this.camera.position.set(distance * 0.62, distance * 0.34, distance * 0.72);
     this.controls.target.set(0, 0, 0);
     this.controls.update();
+  }
+
+  private createMoonTexture(): THREE.CanvasTexture {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1024;
+    canvas.height = 512;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#8d867a';
+    ctx.fillRect(0, 0, 1024, 512);
+    let seed = 7;
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let k = 0; k < 14; k++) {
+      const x = rand() * 1024;
+      const y = 60 + rand() * 380;
+      const r = 40 + rand() * 110;
+      const grad = ctx.createRadialGradient(x, y, 0, x, y, r);
+      grad.addColorStop(0, 'rgba(66,62,56,0.5)');
+      grad.addColorStop(1, 'rgba(66,62,56,0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (let k = 0; k < 900; k++) {
+      const x = rand() * 1024;
+      const y = rand() * 512;
+      const r = 0.6 + rand() * 7;
+      ctx.fillStyle = `rgba(60,56,50,${0.15 + rand() * 0.25})`;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = `rgba(204,198,186,${0.12 + rand() * 0.2})`;
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.anisotropy = 4;
+    return texture;
+  }
+
+  private buildLunarVisuals(): void {
+    this.moonMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(MOON_RADIUS_KM * KM, 64, 48),
+      new THREE.MeshStandardMaterial({ map: this.createMoonTexture(), roughness: 1, metalness: 0 }),
+    );
+    this.moonGroup.add(this.moonMesh);
+    this.soiShell = new THREE.Mesh(
+      new THREE.SphereGeometry(MOON_SOI_KM * KM, 40, 28),
+      new THREE.MeshBasicMaterial({
+        color: 0xc98a5e,
+        wireframe: true,
+        transparent: true,
+        opacity: 0.05,
+        depthWrite: false,
+      }),
+    );
+    this.moonGroup.add(this.soiShell);
+    this.moonGroup.visible = false;
+    this.scene.add(this.moonGroup);
+  }
+
+  private updateLunar(clock: number): void {
+    const mission = this.world.lunar;
+    if (!mission) {
+      this.moonGroup.visible = false;
+      if (this.lunarPathLine) this.lunarPathLine.visible = false;
+      return;
+    }
+    const sample = lunarPointAt(mission, clock);
+    if (sample) toScene(sample.moon, this.moonGroup.position);
+    this.moonGroup.visible = true;
+    if (this.lastLunarVersion !== this.world.lunarVersion) {
+      this.lastLunarVersion = this.world.lunarVersion;
+      if (this.lunarPathLine) {
+        this.scene.remove(this.lunarPathLine);
+        this.lunarPathLine.geometry.dispose();
+        (this.lunarPathLine.material as THREE.Material).dispose();
+      }
+      const points = mission.points.map((p) => toScene(p.r));
+      this.lunarPathLine = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints(points),
+        new THREE.LineBasicMaterial({ color: 0xc98a5e, transparent: true, opacity: 0.55, depthWrite: false }),
+      );
+      this.scene.add(this.lunarPathLine);
+    }
+    if (this.lunarPathLine) this.lunarPathLine.visible = true;
   }
 
   private resize(): void {
@@ -313,7 +434,7 @@ export class AetherScene {
     if (!force && now - this.lastOrbitUpdate < 450) return;
     this.lastOrbitUpdate = now;
 
-    const alive = this.world.sats.filter((s) => s.alive);
+    const alive = this.world.sats.filter((s) => s.alive && !(s.path && s.path.length > 0));
     for (const sat of alive) {
       let entry = this.orbitLines.get(sat.id);
       if (!entry) {
@@ -538,11 +659,8 @@ export class AetherScene {
     const clock = this.world.clock;
 
     this.earthGroup.rotation.y = clock * EARTH_ROTATION_RAD_S;
-    const yearAngle = 0.6 + clock * ((Math.PI * 2) / (365.25 * 86400));
-    const declination = 0.32;
-    this.sunDir
-      .set(Math.cos(yearAngle) * Math.cos(declination), Math.sin(declination), Math.sin(yearAngle) * Math.cos(declination))
-      .normalize();
+    toScene(sunDirectionAt(clock), this.sunDir).normalize();
+    this.sunLight.position.copy(this.sunDir).multiplyScalar(300);
     this.earthUniforms.uSunDir.value.copy(this.sunDir);
     this.earthUniforms.uTime.value = clock;
     this.cloudUniforms.uSunDir.value.copy(this.sunDir);
@@ -557,6 +675,7 @@ export class AetherScene {
     this.updateDebris(clock);
     this.updateGroundLabels();
     this.updatePackets(now);
+    this.updateLunar(clock);
 
     const selectedPos = positions.get(this.world.selectedId);
     if (selectedPos) {
@@ -567,6 +686,32 @@ export class AetherScene {
       this.selectedRing.visible = true;
     } else {
       this.selectedRing.visible = false;
+    }
+
+    if (selectedPos && uncertainty.sigmaKm > 0) {
+      toScene(selectedPos, this.covarianceMesh.position);
+      this.covarianceMesh.scale.setScalar(Math.max(0.08, uncertainty.sigmaKm * 20 * KM));
+      (this.covarianceMesh.material as THREE.MeshBasicMaterial).opacity = clamp(0.45 - uncertainty.sigmaKm * 0.02, 0.08, 0.4);
+      this.covarianceMesh.visible = true;
+    } else {
+      this.covarianceMesh.visible = false;
+    }
+
+    if (this.world.presetId === 'lunar' && selectedPos) {
+      toScene(selectedPos, this.tempVec2);
+      const desiredTarget = this.tempVec2.clone().multiplyScalar(0.5);
+      const oldTarget = this.controls.target.clone();
+      const nextTarget = oldTarget.clone().lerp(desiredTarget, 0.05);
+      const delta = nextTarget.clone().sub(oldTarget);
+      this.camera.position.add(delta);
+      this.controls.target.copy(nextTarget);
+      const desiredDistance = clamp(this.tempVec2.length() * 0.62 + 30, 45, 400);
+      const offset = this.camera.position.clone().sub(nextTarget);
+      const currentDistance = offset.length();
+      if (currentDistance > 1e-6) {
+        const nextDistance = currentDistance + (desiredDistance - currentDistance) * 0.03;
+        this.camera.position.copy(nextTarget).add(offset.multiplyScalar(nextDistance / currentDistance));
+      }
     }
 
     this.controls.update();

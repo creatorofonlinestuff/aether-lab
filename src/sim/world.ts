@@ -9,12 +9,20 @@ import {
   type Orbit,
 } from './orbit';
 import { groundStationEcef, stationById } from './groundStations';
-import type { MissionSat } from './constellations';
+import { makeSat, samplePath, type MissionSat } from './constellations';
 import { presetById, type PresetId } from './presets';
 import { hasLineOfSight, routeBetween, type RouteResult } from './meshRouter';
 import { executeDueCommands, parseBurnScript, type ScriptCommand } from './burnSequencer';
 import { generateBreakup, propagateDebris, type DebrisBody } from './kessler';
-import { add, cross, norm, scale, sub, type Vec3 } from './vec';
+import { add, clamp, cross, norm, scale, sub, type Vec3 } from './vec';
+import { sunDirectionAt } from './sun';
+import { eclipseFactor, initialPower, stepPower, type PowerTelemetry } from './doppler';
+import {
+  FREE_RETURN_TLI_VY_KM_S,
+  simulateLunarFreeReturn,
+  type LunarMetrics,
+  type LunarMission,
+} from './lunar';
 
 export type EventKind = 'info' | 'burn' | 'warn' | 'danger' | 'route' | 'system';
 
@@ -50,6 +58,7 @@ export interface SatTelemetry {
   perigeeKm: number;
   latDeg: number;
   lonDeg: number;
+  power: PowerTelemetry | null;
 }
 
 export interface SatBrief {
@@ -77,6 +86,9 @@ export interface Snapshot {
   events: SimEvent[];
   commands: ScriptCommand[];
   burnErrors: string[];
+  lunarMetrics: LunarMetrics | null;
+  lunarTliVyKmS: number;
+  lunarPhase: string;
 }
 
 let eventId = 0;
@@ -99,9 +111,14 @@ export class MissionWorld {
   previewOrbit: Orbit | null = null;
   collisions = 0;
   debrisCap = 4000;
+  lunar: LunarMission | null = null;
+  lunarVersion = 0;
+  powerStates = new Map<string, PowerTelemetry>();
 
   private lastMeshReal = 0;
   private lastCollisionReal = 0;
+  private lastPowerReal = 0;
+  private lastPowerClock = 0;
 
   constructor(presetId: PresetId = 'navic') {
     this.loadPreset(presetId);
@@ -114,7 +131,6 @@ export class MissionWorld {
     this.warp = preset.defaultWarp;
     this.sats = preset.build(this.clock);
     this.debris = [];
-    this.selectedId = this.sats[0]?.id ?? '';
     this.islRangeKm = preset.islRangeKm;
     this.routeChain = preset.routeChain;
     this.commands = [];
@@ -124,12 +140,64 @@ export class MissionWorld {
     this.meshLinks = [];
     this.collisions = 0;
     this.events = [];
+    this.lunar = null;
+    this.lunarVersion++;
+    this.powerStates.clear();
+    this.lastPowerClock = 0;
+    this.selectedId = this.sats[0]?.id ?? '';
+    if (id === 'lunar') this.buildLunarMission(FREE_RETURN_TLI_VY_KM_S, false);
     this.log(`MISSION LOADED :: ${preset.name}`, 'system');
     this.log(
       `${this.sats.length} spacecraft tracked · ISL range ${this.islRangeKm.toLocaleString()} km`,
       'info',
     );
     this.updateMesh(performance.now(), true);
+  }
+
+  /** Re-solve the CR3BP free return for a translunar injection speed. */
+  buildLunarMission(vyKmS: number, logIt = true): void {
+    this.lunar = simulateLunarFreeReturn(vyKmS, 1e-8);
+    this.lunarVersion++;
+    if (!this.lunar) {
+      this.sats = [];
+      return;
+    }
+    const first = this.lunar.points[0];
+    const sat = makeSat(
+      'CHANDRAYAAN-FR',
+      stateToElements(first.r, first.v, 0),
+      'lunar',
+      '#c98a5e',
+      2400,
+    );
+    sat.path = this.lunar.points.map((p) => ({ t: p.t, r: p.r, v: p.v }));
+    this.sats = [sat];
+    this.selectedId = sat.id;
+    if (logIt) {
+      this.log(
+        `FREE-RETURN RE-SOLVED :: TLI ${vyKmS.toFixed(4)} km/s · periselene ${this.lunar.metrics.periseleneKm.toFixed(0)} km`,
+        'system',
+      );
+    }
+  }
+
+  setLunarTli(vyKmS: number): void {
+    if (this.presetId !== 'lunar') return;
+    const keepClock = this.clock;
+    this.buildLunarMission(vyKmS);
+    this.clock = keepClock;
+    this.powerStates.clear();
+    this.lastPowerClock = keepClock;
+  }
+
+  private lunarPhase(): string {
+    const mission = this.lunar;
+    if (!mission || mission.points.length === 0) return '';
+    let closest = mission.points[0];
+    for (const p of mission.points) if (p.moonDistanceKm < closest.moonDistanceKm) closest = p;
+    if (this.clock < closest.t - 3600) return 'OUTBOUND';
+    if (this.clock < closest.t + 3600) return 'LUNAR ENCOUNTER';
+    return 'RETURN COAST';
   }
 
   log(message: string, kind: EventKind = 'info'): void {
@@ -158,6 +226,10 @@ export class MissionWorld {
     const map = new Map<string, Vec3>();
     for (const sat of this.sats) {
       if (!sat.alive) continue;
+      if (sat.path && sat.path.length > 0) {
+        map.set(sat.id, samplePath(sat.path, t).r);
+        continue;
+      }
       const el = elementsAtTime(sat.orbit, t, { j2: true });
       map.set(sat.id, stateFromElements(el).r);
     }
@@ -174,6 +246,29 @@ export class MissionWorld {
     if (this.presetId === 'kessler' && this.running && now - this.lastCollisionReal > 400) {
       this.checkCollisions();
       this.lastCollisionReal = now;
+    }
+    if (this.running && now - this.lastPowerReal > 250) {
+      this.updatePower();
+      this.lastPowerReal = now;
+    }
+  }
+
+  private updatePower(): void {
+    if (this.sats.length === 0) {
+      this.lastPowerClock = this.clock;
+      return;
+    }
+    const dtSim = clamp(this.clock - this.lastPowerClock, 1, 900);
+    this.lastPowerClock = this.clock;
+    const sun = sunDirectionAt(this.clock);
+    const positions = this.satPositions(this.clock);
+    for (const sat of this.sats) {
+      if (!sat.alive) continue;
+      const pos = positions.get(sat.id);
+      if (!pos) continue;
+      const eclipse = eclipseFactor(pos, sun);
+      const previous = this.powerStates.get(sat.id) ?? initialPower();
+      this.powerStates.set(sat.id, stepPower(previous, dtSim, eclipse));
     }
   }
 
@@ -348,8 +443,20 @@ export class MissionWorld {
   selectedTelemetry(): SatTelemetry | null {
     const sat = this.sats.find((s) => s.id === this.selectedId);
     if (!sat) return null;
-    const el = elementsAtTime(sat.orbit, this.clock, { j2: true });
-    const { r, v } = stateFromElements(el);
+    let el: Orbit;
+    let r: Vec3;
+    let v: Vec3;
+    if (sat.path && sat.path.length > 0) {
+      const sample = samplePath(sat.path, this.clock);
+      r = sample.r;
+      v = sample.v;
+      el = stateToElements(r, v, this.clock);
+    } else {
+      el = elementsAtTime(sat.orbit, this.clock, { j2: true });
+      const state = stateFromElements(el);
+      r = state.r;
+      v = state.v;
+    }
     const ecef = eciToEcef(r, this.clock);
     const lat = Math.asin(ecef[2] / norm(ecef)) * RAD;
     const lon = Math.atan2(ecef[1], ecef[0]) * RAD;
@@ -372,6 +479,7 @@ export class MissionWorld {
       perigeeKm: perigee,
       latDeg: lat,
       lonDeg: lon,
+      power: this.powerStates.get(sat.id) ?? null,
     };
   }
 
@@ -394,6 +502,9 @@ export class MissionWorld {
       events: this.events,
       commands: this.commands,
       burnErrors: this.burnErrors,
+      lunarMetrics: this.lunar?.metrics ?? null,
+      lunarTliVyKmS: this.lunar?.initialVyKmS ?? FREE_RETURN_TLI_VY_KM_S,
+      lunarPhase: this.lunarPhase(),
     };
   }
 }

@@ -1,4 +1,4 @@
-# AetherLab - Project AGENTS.md
+﻿# AetherLab - Project AGENTS.md
 
 Scope: this file documents the aether-lab repository for agent sessions.
 It supplements the global AGENTS.md.
@@ -18,6 +18,10 @@ Frontend routes: single page (`/`), four mission presets rendered client-side.
 | --- | --- | --- |
 | `POST /api/go/mesh-router` | Go (`api/go/mesh-router.go`) | `{ from: {id, pos[3]}, to: {id, pos[3]}, satellites: [{id, pos[3]}], maxRangeKm }` -> `{ reachable, path[], totalKm, latencyMs, legs[] }` (ECEF km) |
 | `POST /api/py/launch_optimizer` | Python (`api/py/launch_optimizer.py`) | `{ inclinationDeg, latitudeDeg, targetAltitudeKm, stages: [{ispSeconds, wetMassKg, dryMassKg}] }` -> `{ azimuthDeg, stageDeltaVKmS[], totalDeltaVKmS, hohmann, biElliptic, feasible, note }` |
+| `POST /api/optimal-control` | Go (`api/optimal-control/index.go`) | `{ x1, x2, dt }` -> `{ points[], switchingCurve[], controls[], switches, finalTime, finalError }` |
+| `POST /api/monte-carlo` | Go (`api/monte-carlo/index.go`) | `{ r[3], v[3], sigmaPosKm, sigmaVelKmS, samples, dt, seed }` -> `{ mean, stdDevKm, semiMajor3SigmaKm, semiMinor3SigmaKm, angleDeg, containedFraction, elapsedMicros }` |
+| `POST /api/py/kalman_orbit` | Python (`api/py/kalman_orbit.py`) | `{ state[6], measurements[{ground[3], rangeKm, rangeRateKmS, dt}], p0Diag? }` -> `{ estimate, covarianceTrace, positionSigmaKm, traceHistory, updates }` |
+| `POST /api/py/gnc_copilot` | Python (`api/py/gnc_copilot.py`) | `{ propellantKg, dryMassKg, ispSeconds, requiredDeltaVMs, thermalMarginC, linkMarginDb, batterySoc, clockSeconds }` -> `{ status, margins, patches[{command, rationale}], summary }` |
 
 Both endpoints are optional at runtime: the client falls back to the
 TypeScript implementation (`src/api/remote.ts` guards with AbortController,

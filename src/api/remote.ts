@@ -72,3 +72,95 @@ export async function optimizeViaPython(req: LaunchRequest): Promise<LaunchRespo
     return null;
   }
 }
+
+export interface PhaseResponse {
+  points: { x1: number; x2: number }[];
+  switchingCurve: { x1: number; x2: number }[];
+  controls: number[];
+  switches: number;
+  finalTime: number;
+  finalError: number;
+  timeToGo: number;
+}
+
+export async function optimalControlViaGo(x1: number, x2: number, dt = 0.002): Promise<PhaseResponse | null> {
+  try {
+    const data = await postJson<PhaseResponse>('/api/optimal-control', { x1, x2, dt });
+    if (!Array.isArray(data.points) || !Array.isArray(data.switchingCurve) || !isFiniteNumber(data.finalTime)) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+export interface MonteCarloResponse {
+  mean: [number, number, number];
+  stdDevKm: [number, number, number];
+  semiMajor3SigmaKm: number;
+  semiMinor3SigmaKm: number;
+  angleDeg: number;
+  containedFraction: number;
+  samples: [number, number, number][];
+  elapsedMicros: number;
+}
+
+export async function monteCarloViaGo(input: {
+  r: [number, number, number];
+  v: [number, number, number];
+  sigmaPosKm: number;
+  sigmaVelKmS: number;
+  samples: number;
+  dt: number;
+  seed: number;
+}): Promise<MonteCarloResponse | null> {
+  try {
+    const data = await postJson<MonteCarloResponse>('/api/monte-carlo', input);
+    if (!isFiniteNumber(data.semiMajor3SigmaKm) || !Array.isArray(data.samples)) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+export interface KalmanResponse {
+  estimate: number[];
+  covarianceTrace: number;
+  positionSigmaKm: number;
+  traceHistory: number[];
+  updates: number;
+}
+
+export async function kalmanViaPython(payload: {
+  state: number[];
+  measurements: { ground: [number, number, number]; rangeKm: number; rangeRateKmS: number; dt: number }[];
+}): Promise<KalmanResponse | null> {
+  try {
+    const data = await postJson<KalmanResponse>('/api/py/kalman_orbit', payload);
+    if (!Array.isArray(data.estimate) || !isFiniteNumber(data.positionSigmaKm)) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+export interface CopilotPatch {
+  command: string;
+  rationale: string;
+}
+
+export interface CopilotResponse {
+  status: string;
+  margins: Record<string, number | string>;
+  patches: CopilotPatch[];
+  summary: string;
+}
+
+export async function copilotViaPython(payload: Record<string, number>): Promise<CopilotResponse | null> {
+  try {
+    const data = await postJson<CopilotResponse>('/api/py/gnc_copilot', payload);
+    if (!Array.isArray(data.patches) || typeof data.status !== 'string') return null;
+    return data;
+  } catch {
+    return null;
+  }
+}

@@ -1,7 +1,7 @@
 ﻿import { DEG } from './constants';
 import { makeSat, navicConstellation, walkerDeltaConstellation, type MissionSat } from './constellations';
 
-export type PresetId = 'navic' | 'leo-mesh' | 'hohmann' | 'kessler';
+export type PresetId = 'navic' | 'leo-mesh' | 'hohmann' | 'kessler' | 'lunar';
 
 export interface PresetConfig {
   id: PresetId;
@@ -81,6 +81,19 @@ export const PRESETS: PresetConfig[] = [
     cameraDistance: 18,
     defaultWarp: 600,
     build: kesslerMission,
+  },
+  {
+    id: 'lunar',
+    name: 'Lunar Free-Return',
+    code: 'MISSION-05',
+    subtitle: 'Chandrayaan CR3BP translunar',
+    description: 'RK45-integrated Earth-Moon free return with lunar SOI entry, periselene, re-entry corridor, G-load and thermal metrics.',
+    accent: '#c98a5e',
+    islRangeKm: 1000,
+    routeChain: [],
+    cameraDistance: 45,
+    defaultWarp: 7200,
+    build: () => [],
   },
 ];
 

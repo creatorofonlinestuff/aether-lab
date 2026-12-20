@@ -16,6 +16,28 @@ Live: **https://aether-lab-ten.vercel.app** · Repo: **https://github.com/creato
 | **Global LEO Laser-Mesh** | 120-satellite Walker Delta shell routing Gurugram -> New York -> Tokyo packets with ms ping telemetry |
 | **Hohmann Transfer** | Interactive prograde/normal burn planner morphing the transfer ellipse, apogee/perigee, plane change |
 | **Kessler Cascade** | Hypervelocity breakup, momentum-conserving debris clouds, secondary collisions, atmospheric decay |
+| **Lunar Free-Return** | RK45 CR3BP Earth-Moon free return, lunar SOI entry, periselene, re-entry corridor, peak G, thermal load, live TLI slider |
+
+## Level 2 · Deep-Space GNC
+
+- **Editorial design system** - Velvet Midnight + Archival Parchment themes, Fraunces /
+  Inter / JetBrains Mono, three progressive modes: Observer, Flight Planner, GNC Lab.
+- **6-DOF docking** - [D] camera, RCS translation on IJKL/HN, attitude on Q/E, R-bar /
+  V-bar alignment rings, precision gate (< 0.10 m/s closing, < 1.0° alignment), scored runs.
+- **Lambert + Clohessy-Wiltshire** universal-variable intercept guidance.
+- **Math & GNC Lab** - six live visualizers: symplectic Verlet vs Euler energy drift,
+  Stumpff/Lambert transfer, Pontryagin switching parabola, EKF covariance shrinking,
+  Lyapunov attitude energy, relativistic Doppler + Earth umbra/battery.
+- **Lunar free return** - adaptive Dormand-Prince RK45 in the CR3BP with live TLI
+  re-integration, Moon + SOI shell rendering, corridor and thermal metrics.
+- **Mission sonification** - Web Audio S-band Doppler beacon, AOS/LOS, burn and
+  collision cues.
+- **Eclipse power model** - conical umbra/penumbra, solar array wattage, battery state of
+  charge and first-order thermal balance.
+- **Mission Vault** - versioned, self-healing localStorage persistence plus NORAD TLE and
+  JSON mission export.
+- **Ground-track inset** - live Mercator map with constellation tracks, footprint swath
+  and station markers.
 
 ## Polyglot architecture
 
@@ -106,7 +128,19 @@ Earth-Centered Earth-Fixed km and latency in milliseconds.
 
 returns `{ azimuthDeg, stageDeltaVKmS[], totalDeltaVKmS, hohmann, biElliptic, feasible, note }`.
 
-Both are optional: the client falls back to the TypeScript implementation on timeout
+`POST /api/optimal-control` (Go) - `{ x1, x2, dt }` -> bang-bang trajectory, switching curve,
+controls, final time.
+
+`POST /api/monte-carlo` (Go) - dispersed state propagation (500 samples) -> mean,
+3-sigma ellipse axes/angle, containment fraction, elapsed microseconds.
+
+`POST /api/py/kalman_orbit` (Python) - 6-state EKF over range/Doppler measurements ->
+estimate, covariance trace history, position sigma.
+
+`POST /api/py/gnc_copilot` (Python) - propellant/thermal/link/power margins -> GO/CAUTION/
+NO-GO verdict and corrective Flight Computer DSL burn patches.
+
+All are optional: the client falls back to the TypeScript implementation on timeout
 (1.2 s), HTTP error or schema mismatch.
 
 ## Deployment

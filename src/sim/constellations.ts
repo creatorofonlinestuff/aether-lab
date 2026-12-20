@@ -2,7 +2,13 @@ import { C_LIGHT_KM_S, DEG, MU_EARTH, R_EARTH, TWO_PI } from './constants';
 import { eciToEcef, elementsAtTime, stateFromElements, type Orbit } from './orbit';
 import type { Vec3 } from './vec';
 
-export type SatelliteKind = 'navic' | 'leo' | 'transfer' | 'kessler' | 'payload' | 'station';
+export type SatelliteKind = 'navic' | 'leo' | 'transfer' | 'kessler' | 'payload' | 'station' | 'lunar';
+
+export interface PathSample {
+  t: number;
+  r: Vec3;
+  v: Vec3;
+}
 
 export interface MissionSat {
   id: string;
@@ -12,6 +18,29 @@ export interface MissionSat {
   orbit: Orbit;
   massKg: number;
   alive: boolean;
+  path?: PathSample[];
+}
+
+/** Linear interpolation of a precomputed trajectory path. */
+export function samplePath(path: PathSample[], t: number): PathSample {
+  if (path.length === 0) return { t, r: [0, 0, 0], v: [0, 0, 0] };
+  if (t <= path[0].t) return path[0];
+  if (t >= path[path.length - 1].t) return path[path.length - 1];
+  let lo = 0;
+  let hi = path.length - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (path[mid].t < t) lo = mid;
+    else hi = mid;
+  }
+  const a = path[lo];
+  const b = path[hi];
+  const f = (t - a.t) / Math.max(b.t - a.t, 1e-9);
+  return {
+    t,
+    r: [a.r[0] + (b.r[0] - a.r[0]) * f, a.r[1] + (b.r[1] - a.r[1]) * f, a.r[2] + (b.r[2] - a.r[2]) * f],
+    v: [a.v[0] + (b.v[0] - a.v[0]) * f, a.v[1] + (b.v[1] - a.v[1]) * f, a.v[2] + (b.v[2] - a.v[2]) * f],
+  };
 }
 
 let counter = 0;

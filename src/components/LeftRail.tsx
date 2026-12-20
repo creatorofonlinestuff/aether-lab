@@ -1,11 +1,13 @@
 import { GROUND_STATIONS } from '../sim/groundStations';
 import { PRESETS, type PresetId } from '../sim/presets';
 import type { Snapshot } from '../sim/world';
+import type { UiMode } from '../state/vault';
 import { fmtLat, fmtLon } from '../ui/format';
 import { Panel } from './Panel';
 
 interface LeftRailProps {
   snapshot: Snapshot;
+  mode: UiMode;
   onSelectPreset: (id: PresetId) => void;
   onSelectSat: (id: string) => void;
 }
@@ -16,9 +18,10 @@ const KIND_LABEL: Record<string, string> = {
   transfer: 'XFER',
   kessler: 'SHELL',
   payload: 'PAYLOAD',
+  lunar: 'LUNAR',
 };
 
-export function LeftRail({ snapshot, onSelectPreset, onSelectSat }: LeftRailProps) {
+export function LeftRail({ snapshot, mode, onSelectPreset, onSelectSat }: LeftRailProps) {
   return (
     <aside className="left-rail">
       <Panel title="Mission Presets" meta={`${PRESETS.length} LOADED`}>
@@ -33,7 +36,6 @@ export function LeftRail({ snapshot, onSelectPreset, onSelectSat }: LeftRailProp
               <span className="preset-code">{preset.code}</span>
               <span className="preset-name">{preset.name}</span>
               <span className="preset-sub">{preset.subtitle}</span>
-              <span className="preset-scan" aria-hidden="true" />
             </button>
           ))}
         </div>
@@ -56,23 +58,25 @@ export function LeftRail({ snapshot, onSelectPreset, onSelectSat }: LeftRailProp
         </div>
       </Panel>
 
-      <Panel title="Ground Segment" meta={`${GROUND_STATIONS.length} NODES`}>
-        <div className="station-list">
-          {GROUND_STATIONS.map((station) => (
-            <div key={station.id} className="station-row">
-              <span className={`station-badge ${station.role === 'endpoint' ? 'is-endpoint' : ''}`}>
-                {station.role === 'endpoint' ? 'UPLINK' : 'TRACK'}
-              </span>
-              <div className="station-text">
-                <span className="station-name">{station.name}</span>
-                <span className="station-coords">
-                  {fmtLat(station.lat)} · {fmtLon(station.lon)} · {station.country}
+      {mode !== 'observer' && (
+        <Panel title="Ground Segment" meta={`${GROUND_STATIONS.length} NODES`}>
+          <div className="station-list">
+            {GROUND_STATIONS.map((station) => (
+              <div key={station.id} className="station-row">
+                <span className={`station-badge ${station.role === 'endpoint' ? 'is-endpoint' : ''}`}>
+                  {station.role === 'endpoint' ? 'UPLINK' : 'TRACK'}
                 </span>
+                <div className="station-text">
+                  <span className="station-name">{station.name}</span>
+                  <span className="station-coords">
+                    {fmtLat(station.lat)} · {fmtLon(station.lon)} · {station.country}
+                  </span>
+                </div>
               </div>
-            </div>
-          ))}
-        </div>
-      </Panel>
+            ))}
+          </div>
+        </Panel>
+      )}
     </aside>
   );
 }

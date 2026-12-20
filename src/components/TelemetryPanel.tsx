@@ -61,6 +61,32 @@ export function TelemetryPanel({ snapshot }: TelemetryPanelProps) {
             <Row label="PERIGEE" value={fmtKm(sat.perigeeKm)} />
             <Row label="APOGEE" value={fmtKm(sat.apogeeKm)} />
           </div>
+          {sat.power && (
+            <div className="tel-section">
+              <div className="tel-section-label">POWER &amp; THERMAL</div>
+              <div className="power-grid">
+                <div className="power-cell">
+                  <span>SOLAR ARRAY</span>
+                  <b>{sat.power.solarW.toFixed(0)} W</b>
+                </div>
+                <div className="power-cell">
+                  <span>BATTERY</span>
+                  <b>{(sat.power.soc * 100).toFixed(1)}%</b>
+                  <div className="battery-bar">
+                    <span className="battery-fill" style={{ width: `${sat.power.soc * 100}%` }} />
+                  </div>
+                </div>
+                <div className="power-cell">
+                  <span>BUS TEMP</span>
+                  <b>{sat.power.tempC.toFixed(1)} °C</b>
+                </div>
+                <div className="power-cell">
+                  <span>ILLUMINATION</span>
+                  <b>{sat.power.eclipse.umbra ? 'UMBRA' : sat.power.eclipse.penumbra ? 'PENUMBRA' : 'SUNLIT'}</b>
+                </div>
+              </div>
+            </div>
+          )}
         </>
       )}
       {snapshot.debrisTotal > 0 && (

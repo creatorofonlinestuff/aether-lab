@@ -1,4 +1,4 @@
-import { useState } from 'react';
+﻿import { useState } from 'react';
 import { formatMissionTime } from '../sim/burnSequencer';
 import type { MissionWorld, Snapshot } from '../sim/world';
 import { Panel } from './Panel';
@@ -6,11 +6,10 @@ import { Panel } from './Panel';
 interface BurnConsoleProps {
   world: MissionWorld;
   snapshot: Snapshot;
+  script: string;
+  onScriptChange: (script: string) => void;
+  onArmed?: (script: string) => void;
 }
-
-const DEFAULT_SCRIPT = `AT T+00:01:00 BURN PROGRADE 250 m/s;
-AT T+00:03:00 BURN NORMAL -40 m/s;
-DEPLOY PAYLOAD "AETHER-1";`;
 
 const CHIPS = [
   'AT T+00:01:00 BURN PROGRADE 250 m/s;',
@@ -19,13 +18,13 @@ const CHIPS = [
   'DEPLOY PAYLOAD "AETHER-2";',
 ];
 
-export function BurnConsole({ world, snapshot }: BurnConsoleProps) {
-  const [script, setScript] = useState(DEFAULT_SCRIPT);
+export function BurnConsole({ world, snapshot, script, onScriptChange, onArmed }: BurnConsoleProps) {
   const [errors, setErrors] = useState<string[]>([]);
 
   const arm = () => {
     const result = world.scheduleScript(script);
     setErrors(result.errors);
+    onArmed?.(script);
   };
 
   const queue = snapshot.commands.slice(-8).reverse();
@@ -38,21 +37,21 @@ export function BurnConsole({ world, snapshot }: BurnConsoleProps) {
       <textarea
         className="burn-input"
         value={script}
-        onChange={(e) => setScript(e.target.value)}
+        onChange={(e) => onScriptChange(e.target.value)}
         spellCheck={false}
         rows={4}
         aria-label="Maneuver script"
       />
       <div className="chip-row">
         {CHIPS.map((chip) => (
-          <button key={chip} className="chip" onClick={() => setScript((prev) => `${prev.trimEnd()}\n${chip}`)}>
+          <button key={chip} className="chip" onClick={() => onScriptChange(`${script.trimEnd()}\n${chip}`)}>
             {chip.replace(/^(AT\s+)?T\+?/, '').slice(0, 22)}
           </button>
         ))}
       </div>
       <div className="console-actions">
         <button className="primary-btn" onClick={arm}>ARM SEQUENCE</button>
-        <button className="ghost-btn" onClick={() => setScript('')}>CLEAR</button>
+        <button className="ghost-btn" onClick={() => onScriptChange('')}>CLEAR</button>
       </div>
       {errors.length > 0 && (
         <div className="console-errors">
