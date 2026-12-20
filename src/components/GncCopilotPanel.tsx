@@ -9,6 +9,7 @@ import { norm, type Vec3 } from '../sim/vec';
 import { useCanvas } from '../ui/useLiveCanvas';
 import { clearMonteCarloOverlay, setMonteCarloOverlay } from '../state/mcOverlay';
 import { Panel } from './Panel';
+import { SliderField } from './ui/slider-field';
 
 interface GncCopilotPanelProps {
   world: MissionWorld;
@@ -214,10 +215,7 @@ export function GncCopilotPanel({ world, snapshot, onInsertPatch }: GncCopilotPa
       )}
       <div className="tel-section">
         <div className="tel-section-label">MONTE CARLO DISPERSION (500 TRAJECTORIES)</div>
-        <div className="slider-row">
-          <div className="slider-head"><span>VELOCITY σ</span><b>{sigmaVel.toFixed(5)} km/s</b></div>
-          <input type="range" min={0.0001} max={0.003} step={0.0001} value={sigmaVel} onChange={(e) => setSigmaVel(Number(e.target.value))} />
-        </div>
+        <SliderField label="VELOCITY σ" value={sigmaVel} min={0.0001} max={0.003} step={0.0001} unit="km/s" onChange={setSigmaVel} format={(v) => v.toFixed(5)} />
         <div className="console-actions">
           <button className="ghost-btn" onClick={dispatchMonteCarlo}>RUN DISPERSION</button>
           {mc && <span className={`edge-source ${mc.source === 'GO EDGE' ? 'is-go' : 'is-fallback'}`}>[{mc.source}]{mc.elapsedUs > 0 ? ` ${(mc.elapsedUs / 1000).toFixed(2)} ms` : ''}</span>}

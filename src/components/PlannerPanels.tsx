@@ -5,6 +5,7 @@ import { optimizeLaunch, type LaunchResponse } from '../sim/launchOptimizer';
 import { optimizeViaPython } from '../api/remote';
 import { fmt } from '../ui/format';
 import { Panel } from './Panel';
+import { SliderField } from './ui/slider-field';
 
 interface PlannerProps {
   world: MissionWorld;
@@ -55,14 +56,8 @@ export function HohmannPanel({ world, snapshot }: PlannerProps) {
 
   return (
     <Panel title="Transfer Planner" meta="HOHMANN / PLANE CHANGE" className="planner-panel">
-      <div className="slider-row">
-        <div className="slider-head"><span>PROGRADE Δv</span><b>{dvPrograde.toFixed(0)} m/s</b></div>
-        <input type="range" min={0} max={3200} step={1} value={dvPrograde} onChange={(e) => setDvPrograde(Number(e.target.value))} />
-      </div>
-      <div className="slider-row">
-        <div className="slider-head"><span>NORMAL Δv</span><b>{dvNormal.toFixed(0)} m/s</b></div>
-        <input type="range" min={-600} max={600} step={1} value={dvNormal} onChange={(e) => setDvNormal(Number(e.target.value))} />
-      </div>
+      <SliderField label="PROGRADE Δv" value={dvPrograde} min={0} max={3200} step={1} unit="m/s" onChange={setDvPrograde} />
+      <SliderField label="NORMAL Δv" value={dvNormal} min={-600} max={600} step={1} unit="m/s" onChange={setDvNormal} />
       <div className="plan-grid">
         <div><span>APOGEE</span><b>{escape ? 'ESCAPE' : `${fmt(apoapsis - R_EARTH)} km`}</b></div>
         <div><span>PERIGEE</span><b>{fmt(r1 - R_EARTH)} km</b></div>

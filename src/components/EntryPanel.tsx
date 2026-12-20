@@ -9,16 +9,7 @@ import {
 import { useCanvas } from '../ui/useLiveCanvas';
 import { drawText, plotSeries } from '../ui/canvas';
 import { Panel } from './Panel';
-
-const Slider = ({ label, value, min, max, step, unit, onChange }: { label: string; value: number; min: number; max: number; step: number; unit: string; onChange: (value: number) => void }) => (
-  <div className="slider-row">
-    <div className="slider-head">
-      <span>{label}</span>
-      <b>{value.toFixed(step < 0.1 ? 2 : step < 1 ? 1 : 0)} {unit}</b>
-    </div>
-    <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(Number(e.target.value))} />
-  </div>
-);
+import { SliderField as Slider } from './ui/slider-field';
 
 export function EntryPanel() {
   const [input, setInput] = useState<EntryInput>(DEFAULT_ENTRY);

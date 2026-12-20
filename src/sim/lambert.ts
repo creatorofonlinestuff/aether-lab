@@ -75,7 +75,12 @@ export function solveLambert(
 
   let lo = -4 * Math.PI * Math.PI;
   let hi = 4 * Math.PI * Math.PI;
-  while (yOfZ(lo) < 0) lo += Math.PI * Math.PI / 2;
+  let guard = 0;
+  while (yOfZ(lo) < 0 && guard < 32) {
+    lo += (Math.PI * Math.PI) / 2;
+    guard++;
+  }
+  if (!(yOfZ(lo) >= 0)) return null;
   // F(z) overflows as z -> (2π)^2 because C(z) -> 0; pull the upper bracket in.
   while (hi > lo + 1e-6 && (!Number.isFinite(F(hi)) || !Number.isFinite(yOfZ(hi)))) hi *= 0.92;
   let z = 0;

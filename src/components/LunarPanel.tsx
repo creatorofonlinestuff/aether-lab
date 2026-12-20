@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { MissionWorld, Snapshot } from '../sim/world';
 import { CORRIDOR_TOLERANCE_DEG, NOMINAL_CORRIDOR_DEG } from '../sim/lunar';
 import { Panel } from './Panel';
+import { SliderField } from './ui/slider-field';
 
 interface LunarPanelProps {
   world: MissionWorld;
@@ -48,19 +49,8 @@ export function LunarPanel({ world, snapshot }: LunarPanelProps) {
             <div><span>RETURN</span><b className={metrics.returned ? 'is-green' : ''}>{metrics.returned ? 'EARTH' : 'COAST'}</b></div>
             <div><span>TLI</span><b>{snapshot.lunarTliVyKmS.toFixed(4)} km/s</b></div>
           </div>
-          <div className="slider-row" style={{ marginTop: 10 }}>
-            <div className="slider-head">
-              <span>TRANSLUNAR INJECTION SPEED</span>
-              <b>{tli.toFixed(4)} km/s</b>
-            </div>
-            <input
-              type="range"
-              min={10.5936}
-              max={11.1936}
-              step={0.0002}
-              value={tli}
-              onChange={(e) => setTli(Number(e.target.value))}
-            />
+          <div style={{ marginTop: 10 }}>
+            <SliderField label="TRANSLUNAR INJECTION SPEED" value={tli} min={10.5936} max={11.1936} step={0.0002} unit="km/s" onChange={setTli} format={(v) => v.toFixed(4)} />
           </div>
           <div className="hint-note">
             RE-INTEGRATES THE CR3BP WITH ADAPTIVE RK45 · NOMINAL CORRIDOR {NOMINAL_CORRIDOR_DEG.toFixed(1)}° ± {CORRIDOR_TOLERANCE_DEG.toFixed(1)}° ·

@@ -2,19 +2,9 @@ import type { Snapshot } from '../sim/world';
 
 interface HudOverlayProps {
   snapshot: Snapshot;
-  groundTrackOpen: boolean;
-  dockingOpen: boolean;
-  onToggleGroundTrack: () => void;
-  onToggleDocking: () => void;
 }
 
-export function HudOverlay({
-  snapshot,
-  groundTrackOpen,
-  dockingOpen,
-  onToggleGroundTrack,
-  onToggleDocking,
-}: HudOverlayProps) {
+export function HudOverlay({ snapshot }: HudOverlayProps) {
   return (
     <div className="hud" aria-hidden="true">
       <span className="hud-corner is-tl" />
@@ -22,19 +12,11 @@ export function HudOverlay({
       <span className="hud-corner is-bl" />
       <span className="hud-corner is-br" />
       <div className="hud-top">
-        <span className="hud-chip">ORBITAL VIEW · ECI</span>
+        <span className="hud-chip is-accent">FLIGHT DIRECTOR · ECI</span>
         <span className="hud-chip">{snapshot.presetName.toUpperCase()}</span>
-        <span className="hud-chip is-accent">ISL {snapshot.islLinks}</span>
+        <span className="hud-chip">ISL {snapshot.islLinks}</span>
         {snapshot.debrisAlive > 0 && <span className="hud-chip is-danger">DEBRIS {snapshot.debrisAlive}</span>}
         {snapshot.lunarMetrics && <span className="hud-chip">LUNAR {snapshot.lunarPhase}</span>}
-      </div>
-      <div className="hud-actions" style={{ pointerEvents: 'auto' }}>
-        <button className={`hud-action ${groundTrackOpen ? 'is-active' : ''}`} onClick={onToggleGroundTrack}>
-          2D MAP
-        </button>
-        <button className={`hud-action ${dockingOpen ? 'is-active' : ''}`} onClick={onToggleDocking}>
-          DOCKING [D]
-        </button>
       </div>
       <div className="hud-reticle">
         <span className="reticle-ring" />

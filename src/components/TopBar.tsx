@@ -1,6 +1,10 @@
+import { Moon, Sun, Pause, Play } from 'lucide-react';
 import type { Snapshot } from '../sim/world';
 import { formatMissionTime } from '../sim/burnSequencer';
 import type { ThemeId, UiMode } from '../state/vault';
+import { Badge } from './ui/badge';
+import { Switch } from './ui/switch';
+import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 
 interface TopBarProps {
   snapshot: Snapshot;
@@ -30,7 +34,7 @@ export function TopBar({ snapshot, onWarp, onToggleRun, theme, onTheme, mode, on
         </div>
         <div>
           <div className="brand-name">AETHERLAB</div>
-          <div className="brand-sub">Orbital Mesh Simulator · ECI J2000</div>
+          <div className="brand-sub">Mission Control · ECI J2000</div>
         </div>
       </div>
 
@@ -53,9 +57,21 @@ export function TopBar({ snapshot, onWarp, onToggleRun, theme, onTheme, mode, on
             </button>
           ))}
         </div>
-        <button className={`run-btn ${snapshot.running ? 'is-running' : ''}`} onClick={onToggleRun}>
-          {snapshot.running ? 'HOLD' : 'EXEC'}
-        </button>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <label className="run-switch">
+              <Switch checked={snapshot.running} onCheckedChange={onToggleRun} aria-label="Run or hold the mission clock" />
+              <span className={`run-switch-label ${snapshot.running ? 'is-live' : ''}`}>
+                {snapshot.running ? <Play size={10} /> : <Pause size={10} />}
+                {snapshot.running ? 'EXEC' : 'HOLD'}
+              </span>
+            </label>
+          </TooltipTrigger>
+          <TooltipContent>
+            <span className="tt-title">MISSION CLOCK</span>
+            <span className="tt-sub">Toggle propagation between EXEC and HOLD</span>
+          </TooltipContent>
+        </Tooltip>
       </div>
 
       <div className="mode-bar" role="group" aria-label="Interface mode">
@@ -71,16 +87,23 @@ export function TopBar({ snapshot, onWarp, onToggleRun, theme, onTheme, mode, on
       </div>
 
       <div className="topbar-status">
-        <span className="status-chip is-ok">WEBGL</span>
-        <span className="status-chip is-ok">WASM</span>
-        <button
-          className="theme-toggle"
-          onClick={() => onTheme(theme === 'midnight' ? 'parchment' : 'midnight')}
-          title={theme === 'midnight' ? 'Switch to Archival Parchment' : 'Switch to Velvet Midnight'}
-          aria-label="Toggle theme"
-        >
-          {theme === 'midnight' ? '☀' : '☾'}
-        </button>
+        <Badge variant="ok">WEBGL</Badge>
+        <Badge variant="cyan">WASM</Badge>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              className="theme-toggle"
+              onClick={() => onTheme(theme === 'midnight' ? 'parchment' : 'midnight')}
+              aria-label="Toggle theme"
+            >
+              {theme === 'midnight' ? <Sun size={13} /> : <Moon size={13} />}
+            </button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">
+            <span className="tt-title">{theme === 'midnight' ? 'ARCHIVAL PARCHMENT' : 'VELVET MIDNIGHT'}</span>
+            <span className="tt-sub">Switch the cockpit color system</span>
+          </TooltipContent>
+        </Tooltip>
       </div>
     </header>
   );

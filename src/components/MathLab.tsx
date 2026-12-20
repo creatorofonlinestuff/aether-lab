@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ChevronDown } from 'lucide-react';
 import { eulerStep, specificEnergy, verletStep } from '../sim/integrators';
 import { solveLambert } from '../sim/lambert';
 import { elementsAtTime, stateFromElements, stateToElements } from '../sim/orbit';
@@ -17,16 +18,26 @@ import {
 import { sunDirectionAt } from '../sim/sun';
 import { MU_EARTH, R_EARTH } from '../sim/constants';
 import { dot, norm, sub, type Vec3 } from '../sim/vec';
-import { useCanvas, useTicker } from '../ui/useLiveCanvas';
-import { drawArrow, drawDot, drawText, plotSeries } from '../ui/canvas';
+import { useTicker } from '../ui/useLiveCanvas';
+import { useElementSize } from '../ui/useElementSize';
 import { uncertainty } from '../state/uncertainty';
 import { kalmanViaPython, optimalControlViaGo } from '../api/remote';
+import { SvgPlot, SvgXYPlot, type XYSeries } from './viz/SvgPlot';
+import { HowPopover } from './viz/HowPopover';
+import { Table, TableBody, TableCell, TableRow } from './ui/table';
+
+const CYAN = '#62d9ef';
+const AMBER = '#f5b453';
+const GREEN = '#63d6a3';
+const RED = '#ff6b6b';
+const VIOLET = '#a78bfa';
 
 function MathCard({
   index,
   title,
   formula,
   intuition,
+  method,
   children,
   defaultOpen,
 }: {
@@ -34,19 +45,23 @@ function MathCard({
   title: string;
   formula: string;
   intuition: string;
+  method: string[];
   children: ReactNode;
   defaultOpen?: boolean;
 }) {
   const [open, setOpen] = useState(Boolean(defaultOpen));
   return (
     <div className="math-card">
-      <button className="math-card-head" onClick={() => setOpen((o) => !o)}>
-        <span className="math-title">
-          <span className="math-index">{index}</span>
-          {title}
-        </span>
-        <span className="math-toggle">{open ? '− COLLAPSE' : '+ EXPAND'}</span>
-      </button>
+      <div className="math-card-head">
+        <button className="math-card-toggle" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+          <span className="math-title">
+            <span className="math-index">{index}</span>
+            {title}
+          </span>
+          <ChevronDown size={12} className={`math-chevron ${open ? 'is-open' : ''}`} />
+        </button>
+        <HowPopover title={title} formula={formula} steps={method} />
+      </div>
       {open && (
         <div className="math-card-body">
           <div className="math-formula">{formula}</div>
@@ -59,15 +74,24 @@ function MathCard({
 }
 
 function Vars({ items }: { items: [string, string][] }) {
+  const rows: [string, string][][] = [];
+  for (let i = 0; i < items.length; i += 3) rows.push(items.slice(i, i + 3));
   return (
-    <div className="math-vars">
-      {items.map(([label, value]) => (
-        <div key={label} className="math-var">
-          <span>{label}</span>
-          <b>{value}</b>
-        </div>
-      ))}
-    </div>
+    <Table className="math-vars-table">
+      <TableBody>
+        {rows.map((row, rowIndex) => (
+          <TableRow key={rowIndex}>
+            {row.map(([label, value]) => (
+              <TableCell key={label}>
+                <span className="math-var-label">{label}</span>
+                <b className="math-var-value">{value}</b>
+              </TableCell>
+            ))}
+            {row.length < 3 && <TableCell colSpan={3 - row.length} />}
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
   );
 }
 
@@ -96,25 +120,25 @@ function IntegratorCard() {
   const cursor = Math.min(data.verletDrift.length, Math.floor(t * 22) + 2);
   const vNow = data.verletDrift[cursor - 1];
   const eNow = data.eulerDrift[cursor - 1];
-  const canvasRef = useCanvas(
-    (ctx, w, h) => {
-      plotSeries(
-        ctx,
-        w,
-        h,
-        [
-          { data: data.eulerDrift.slice(0, cursor), color: '#c25b52', width: 1.2 },
-          { data: data.verletDrift.slice(0, cursor), color: '#7da88a', width: 1.5 },
-        ],
-        { logScale: true },
-      );
-      drawText(ctx, '|ΔE / E₀|  log', 8, 11);
-    },
-    [cursor],
-  );
+  const range = useMemo(() => {
+    const all = [...data.verletDrift, ...data.eulerDrift].filter((v) => v > 0);
+    return { min: Math.min(...all), max: Math.max(...all) };
+  }, [data]);
   return (
     <>
-      <canvas ref={canvasRef} className="math-canvas" />
+      <SvgPlot
+        height={110}
+        logScale
+        min={range.min}
+        max={range.max}
+        cursor={cursor - 1}
+        yLabel="|ΔE / E₀|"
+        xLabel="ORBIT WINDOW"
+        series={[
+          { data: data.eulerDrift, color: RED, label: 'EULER', width: 1.2 },
+          { data: data.verletDrift, color: GREEN, label: 'VERLET', width: 1.5 },
+        ]}
+      />
       <Vars
         items={[
           ['VERLET ΔE/E₀', vNow.toExponential(2)],
@@ -142,42 +166,35 @@ function LambertCard() {
     return Array.from({ length: 41 }, (_, k) => stateFromElements(elementsAtTime(elements, (k / 40) * dt)).r);
   }, [solution, r1[0]]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const canvasRef = useCanvas(
-    (ctx, w, h) => {
-      const scale = Math.min(w, h) / 30000;
-      const cx = w / 2;
-      const cy = h / 2;
-      const px = (p: Vec3) => cx + p[0] * scale;
-      const py = (p: Vec3) => cy - p[1] * scale;
-      ctx.strokeStyle = 'rgba(111,168,160,0.5)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.arc(cx, cy, R_EARTH * scale, 0, Math.PI * 2);
-      ctx.stroke();
-      if (arc.length > 1) {
-        ctx.strokeStyle = '#c98a5e';
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        arc.forEach((p, i) => (i === 0 ? ctx.moveTo(px(p), py(p)) : ctx.lineTo(px(p), py(p))));
-        ctx.stroke();
-      }
-      drawDot(ctx, px(r1), py(r1), 3, '#d9a05b');
-      drawDot(ctx, px(r2), py(r2), 3, '#7da88a');
-      if (solution) {
-        const vTip: Vec3 = [r1[0] + solution.v1[0] * 240, r1[1] + solution.v1[1] * 240, 0];
-        drawArrow(ctx, px(r1), py(r1), px(vTip), py(vTip), '#d9a05b');
-      }
-      drawText(ctx, 'EARTH', cx - 12, cy + 4, 'rgba(111,168,160,0.8)', 7);
-    },
-    [arc.length, theta],
-  );
+  const series: XYSeries[] = [];
+  if (arc.length > 1) series.push({ points: arc.map((p) => [p[0], p[1]]), color: AMBER, label: 'TRANSFER ARC', width: 1.6 });
+  series.push({ points: [[r1[0], r1[1]]], color: CYAN, label: 'r₁', dots: true });
+  series.push({ points: [[r2[0], r2[1]]], color: GREEN, label: 'r₂', dots: true });
+  if (solution) {
+    series.push({
+      points: [
+        [r1[0], r1[1]],
+        [r1[0] + solution.v1[0] * 240, r1[1] + solution.v1[1] * 240],
+      ],
+      color: VIOLET,
+      label: 'v₁',
+      dashed: true,
+    });
+  }
+
   return (
     <>
-      <canvas ref={canvasRef} className="math-canvas" />
+      <SvgXYPlot
+        height={170}
+        series={series}
+        rings={[{ radius: R_EARTH, color: 'rgba(98,217,239,0.35)', label: 'EARTH' }]}
+        xLabel="ECI X km"
+        yLabel="ECI Y km"
+      />
       <Vars
         items={[
-          ['|v1|', solution ? `${norm(solution.v1).toFixed(3)} km/s` : 'NO SOLN'],
-          ['|v2|', solution ? `${norm(solution.v2).toFixed(3)} km/s` : '--'],
+          ['|v₁|', solution ? `${norm(solution.v1).toFixed(3)} km/s` : 'NO SOLN'],
+          ['|v₂|', solution ? `${norm(solution.v2).toFixed(3)} km/s` : '--'],
           ['TRANSFER ∠', solution ? `${((solution.transferAngleRad * 180) / Math.PI).toFixed(1)}°` : '--'],
           ['ITERATIONS', solution ? String(solution.iterations) : '--'],
           ['TOF', `${dt} s`],
@@ -199,38 +216,6 @@ function PontryaginCard() {
   const curve = useMemo(() => switchingCurveSamples(10, 81), []);
   const [edge, setEdge] = useState<{ source: string; text: string } | null>(null);
 
-  const canvasRef = useCanvas(
-    (ctx, w, h) => {
-      const scale = Math.min(w, h) / 26;
-      const cx = w / 2;
-      const cy = h / 2;
-      const px = (x: number) => cx + x * scale;
-      const py = (y: number) => cy - y * scale;
-      ctx.strokeStyle = 'rgba(150,140,125,0.18)';
-      ctx.beginPath();
-      ctx.moveTo(0, cy);
-      ctx.lineTo(w, cy);
-      ctx.moveTo(cx, 0);
-      ctx.lineTo(cx, h);
-      ctx.stroke();
-      ctx.strokeStyle = '#c98a5e';
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      curve.forEach((p, i) => (i === 0 ? ctx.moveTo(px(p.x1), py(p.x2)) : ctx.lineTo(px(p.x1), py(p.x2))));
-      ctx.stroke();
-      ctx.strokeStyle = '#7da88a';
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      solution.points.forEach((p, i) =>
-        i === 0 ? ctx.moveTo(px(p.x1), py(p.x2)) : ctx.lineTo(px(p.x1), py(p.x2)),
-      );
-      ctx.stroke();
-      drawDot(ctx, px(x1), py(x2), 3, '#d9a05b');
-      drawDot(ctx, cx, cy, 2.5, '#c25b52');
-    },
-    [t, solution.points.length],
-  );
-
   const ping = async () => {
     const remote = await optimalControlViaGo(x1, x2);
     setEdge(
@@ -242,10 +227,19 @@ function PontryaginCard() {
 
   return (
     <>
-      <canvas ref={canvasRef} className="math-canvas" />
+      <SvgXYPlot
+        height={180}
+        xLabel="x₁"
+        yLabel="x₂"
+        marker={{ point: [x1, x2], color: CYAN, label: 'STATE' }}
+        series={[
+          { points: curve.map((p) => [p.x1, p.x2] as [number, number]), color: AMBER, label: 'SWITCHING σ=0', width: 1.2 },
+          { points: solution.points.map((p) => [p.x1, p.x2] as [number, number]), color: GREEN, label: 'TRAJECTORY', width: 1.4 },
+        ]}
+      />
       <Vars
         items={[
-          ['STATE (θ, θ̇)', `${x1.toFixed(2)}, ${x2.toFixed(2)}`],
+          ['STATE (x₁, x₂)', `${x1.toFixed(2)}, ${x2.toFixed(2)}`],
           ['SWITCHES', String(solution.switches)],
           ['T*', solution.finalTime.toFixed(2)],
           ['ERROR', solution.finalError.toExponential(1)],
@@ -282,6 +276,53 @@ interface EkfRuntime {
   rand: () => number;
 }
 
+function CovarianceInset({ p11, p12, p22 }: { p11: number; p12: number; p22: number }) {
+  const [ref, size] = useElementSize<HTMLDivElement>();
+  const width = size.width || 300;
+  const height = 110;
+  const trace = p11 + p22;
+  const det = p11 * p22 - p12 * p12;
+  const disc = Math.sqrt(Math.max(0, (trace * trace) / 4 - det));
+  const l1 = Math.max(trace / 2 + disc, 1e-9);
+  const l2 = Math.max(trace / 2 - disc, 1e-9);
+  const angleDeg = (0.5 * Math.atan2(2 * p12, p11 - p22) * 180) / Math.PI;
+  const maxR = Math.max(3 * Math.sqrt(l1), 1e-6);
+  const scale = (Math.min(width, height) / 2 - 12) / maxR;
+  const cx = width / 2;
+  const cy = height / 2;
+  return (
+    <div ref={ref} className="viz viz-ellipse" style={{ height }}>
+      {size.width > 20 && (
+        <svg width={width} height={height} className="viz-svg" role="img" aria-label="3 sigma covariance ellipse">
+          <line x1={12} x2={width - 12} y1={cy} y2={cy} className="viz-grid" shapeRendering="crispEdges" />
+          <line x1={cx} x2={cx} y1={8} y2={height - 8} className="viz-grid" shapeRendering="crispEdges" />
+          <ellipse
+            cx={cx}
+            cy={cy}
+            rx={3 * Math.sqrt(l1) * scale}
+            ry={3 * Math.sqrt(l2) * scale}
+            transform={`rotate(${-angleDeg} ${cx} ${cy})`}
+            fill="rgba(245,180,83,0.06)"
+            stroke={AMBER}
+            strokeWidth={1.2}
+          />
+          <line
+            x1={cx}
+            y1={cy}
+            x2={cx + 3 * Math.sqrt(l1) * scale * Math.cos((-angleDeg * Math.PI) / 180)}
+            y2={cy + 3 * Math.sqrt(l1) * scale * Math.sin((-angleDeg * Math.PI) / 180)}
+            stroke={AMBER}
+            strokeOpacity={0.5}
+            strokeDasharray="2 3"
+          />
+          <text x={12} y={11} className="viz-label">3σ POSITION ELLIPSE · MAJOR {Math.sqrt(l1).toFixed(2)} km</text>
+          <text x={12} y={height - 6} className="viz-label">ROTATION {angleDeg.toFixed(1)}° · MINOR {Math.sqrt(l2).toFixed(2)} km</text>
+        </svg>
+      )}
+    </div>
+  );
+}
+
 function EkfCard() {
   const t = useTicker(6);
   const runtime = useRef<EkfRuntime | null>(null);
@@ -303,7 +344,7 @@ function EkfCard() {
       rand: mulberry32(2026),
     };
   }
-  const [display, setDisplay] = useState({ trace: 75, sigma: Math.sqrt(75), updates: 0 });
+  const [display, setDisplay] = useState({ trace: 75, sigma: Math.sqrt(75), updates: 0, p11: 75, p12: 0, p22: 75 });
   const [edge, setEdge] = useState<{ source: string; sigma: number } | null>(null);
 
   useEffect(() => {
@@ -328,42 +369,16 @@ function EkfCard() {
     }
     uncertainty.sigmaKm = runtimeRef.ekf.positionSigma();
     uncertainty.updates = runtimeRef.trace.length;
+    const P = runtimeRef.ekf.P;
     setDisplay({
       trace: runtimeRef.ekf.covarianceTrace(),
       sigma: runtimeRef.ekf.positionSigma(),
       updates: runtimeRef.trace.length,
+      p11: P[0][0],
+      p12: P[0][1],
+      p22: P[1][1],
     });
   }, [t]);
-
-  const canvasRef = useCanvas(
-    (ctx, w, h) => {
-      const runtimeRef = runtime.current;
-      if (!runtimeRef) return;
-      plotSeries(ctx, w, h, [{ data: runtimeRef.trace, color: '#7da88a', width: 1.4 }], { logScale: true });
-      const P = runtimeRef.ekf.P;
-      const [p11, p12, p22] = [P[0][0], P[0][1], P[1][1]];
-      const trace = p11 + p22;
-      const det = p11 * p22 - p12 * p12;
-      const disc = Math.sqrt(Math.max(0, (trace * trace) / 4 - det));
-      const l1 = trace / 2 + disc;
-      const l2 = Math.max(0, trace / 2 - disc);
-      const angle = 0.5 * Math.atan2(2 * p12, p11 - p22);
-      const cx = w * 0.78;
-      const cy = h * 0.42;
-      const scale = Math.min(w, h) / 90;
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.rotate(angle);
-      ctx.strokeStyle = '#c98a5e';
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.ellipse(0, 0, Math.max(1, 3 * Math.sqrt(l1) * scale), Math.max(1, 3 * Math.sqrt(l2) * scale), 0, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-      drawText(ctx, 'TRACE(P) log', 8, 11);
-    },
-    [display.updates],
-  );
 
   const ping = async () => {
     const runtimeRef = runtime.current;
@@ -381,7 +396,15 @@ function EkfCard() {
 
   return (
     <>
-      <canvas ref={canvasRef} className="math-canvas" />
+      <SvgPlot
+        height={96}
+        logScale
+        cursor={display.updates - 1}
+        yLabel="TRACE(P) log"
+        xLabel="FIX INDEX"
+        series={[{ data: runtime.current.trace, color: GREEN, label: 'TRACE(P)', width: 1.4 }]}
+      />
+      <CovarianceInset p11={display.p11} p12={display.p12} p22={display.p22} />
       <Vars
         items={[
           ['POSITION σ', `${display.sigma.toFixed(2)} km`],
@@ -422,17 +445,17 @@ function LyapunovCard() {
   const idx = Math.min(LYAPUNOV_SAMPLES.length - 1, Math.floor(t * 180) + 4);
   const current = LYAPUNOV_SAMPLES[idx];
   const previous = LYAPUNOV_SAMPLES[Math.max(0, idx - 12)];
-  const canvasRef = useCanvas(
-    (ctx, w, h) => {
-      const visible = LYAPUNOV_SAMPLES.slice(0, idx + 1).filter((_, k) => k % 8 === 0);
-      plotSeries(ctx, w, h, [{ data: visible.map((s) => s.V), color: '#c98a5e', width: 1.4 }], { logScale: true });
-      drawText(ctx, 'V(q, ω) log', 8, 11);
-    },
-    [idx],
-  );
+  const sampled = useMemo(() => LYAPUNOV_SAMPLES.filter((_, k) => k % 8 === 0), []);
   return (
     <>
-      <canvas ref={canvasRef} className="math-canvas" />
+      <SvgPlot
+        height={110}
+        logScale
+        cursor={Math.floor(idx / 8)}
+        yLabel="V(q, ω) log"
+        xLabel="INTEGRATION STEP"
+        series={[{ data: sampled.map((s) => s.V), color: AMBER, label: 'LYAPUNOV V', width: 1.4 }]}
+      />
       <Vars
         items={[
           ['V', current.V.toExponential(2)],
@@ -493,23 +516,6 @@ function DopplerCard() {
     return values;
   }, []);
 
-  const canvasRef = useCanvas(
-    (ctx, w, h) => {
-      plotSeries(ctx, w, h, [{ data: dopplerCurve, color: '#c98a5e', width: 1.2 }], {
-        min: Math.min(...dopplerCurve) - 2,
-        max: Math.max(...dopplerCurve) + 2,
-      });
-      const cursorX = 7 + (phase / (Math.PI * 2)) * (w - 14);
-      ctx.strokeStyle = 'rgba(220,210,195,0.4)';
-      ctx.beginPath();
-      ctx.moveTo(cursorX, 4);
-      ctx.lineTo(cursorX, h - 4);
-      ctx.stroke();
-      drawText(ctx, 'DOPPLER SHIFT Hz (S-BAND)', 8, 11);
-    },
-    [Math.round(phase * 30)],
-  );
-
   const beep = () => {
     const AudioCtor = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtor) return;
@@ -529,7 +535,13 @@ function DopplerCard() {
 
   return (
     <>
-      <canvas ref={canvasRef} className="math-canvas" />
+      <SvgPlot
+        height={110}
+        cursor={Math.round((phase / (Math.PI * 2)) * 139)}
+        yLabel="DOPPLER SHIFT Hz"
+        xLabel="ORBIT PHASE"
+        series={[{ data: dopplerCurve, color: AMBER, label: 'S-BAND SHIFT', width: 1.2 }]}
+      />
       <Vars
         items={[
           ['RADIAL v', `${vr.toFixed(3)} km/s`],
@@ -555,7 +567,7 @@ export function MathLab() {
     <section className="panel math-lab-panel">
       <div className="panel-head">
         <span className="panel-title">Math & GNC Lab</span>
-        <span className="panel-meta">6 LIVE MODELS</span>
+        <span className="panel-meta">6 LIVE MODELS · SVG</span>
       </div>
       <div className="panel-body math-lab">
         <MathCard
@@ -563,6 +575,13 @@ export function MathLab() {
           title="Symplectic vs Euler Integration"
           formula={'E = ½‖v‖² − μ/‖r‖\nVerlet: r₁ = r₀ + v₀Δt + ½a₀Δt²\nv₁ = v₀ + ½(a₀ + a₁)Δt'}
           intuition="A symplectic step reuses the same energy surface every orbit, so the orbit never spirals; Euler keeps adding energy each step."
+          method={[
+            'Start on a 7000 km circular orbit with v = √(μ/r).',
+            'Advance both propagators 40 half-second steps per sample for 220 samples.',
+            'Verlet updates position with the current acceleration, then velocity with the average of old and new acceleration.',
+            'Forward Euler adds ½a²Δt² of energy every step, so |ΔE/E₀| grows monotonically.',
+            'Plot log |ΔE/E₀| against the orbit window; hover any sample to inspect both propagators.',
+          ]}
           defaultOpen
         >
           <IntegratorCard />
@@ -572,6 +591,13 @@ export function MathLab() {
           title="Lambert's Problem & Stumpff Functions"
           formula={'C(z) = (1 − cos√z)/z\nS(z) = (√z − sin√z)/(√z)³\ny(z) = r₁ + r₂ + A(zS − 1)/√C'}
           intuition="Given two positions and a time of flight, exactly one conic connects them: bisect the universal variable z until the transfer time matches."
+          method={[
+            'A = sin Δθ √(r₁r₂ / (1 − cos Δθ)) from the transfer angle between r₁ and r₂.',
+            'For a trial z, evaluate the Stumpff functions C(z) and S(z) and y(z) = r₁ + r₂ + A(zS − 1)/√C.',
+            'The universal variable is χ = √(y/C) and the predicted time is Δt = (χ³S + A√y)/√μ.',
+            'Bisect z until the predicted time equals the requested 2400 s; iterations counts the bisections.',
+            'Recover v₁ = (r₂ − f r₁)/g with f = 1 − y/r₁ and g = A√(y/μ), then propagate the arc from that state.',
+          ]}
         >
           <LambertCard />
         </MathCard>
@@ -580,6 +606,13 @@ export function MathLab() {
           title="Pontryagin Bang-Bang Control"
           formula={'ẋ₁ = x₂, ẋ₂ = u, |u| ≤ 1\nσ = x₁ + ½x₂|x₂|\nu* = −sign(σ)'}
           intuition="Minimum-time control always rides the switching parabola at full thrust, flipping sign exactly once it crosses."
+          method={[
+            'Double integrator ẋ₁ = x₂, ẋ₂ = u with |u| ≤ 1, minimizing time to the origin.',
+            "The Hamiltonian H = p₁x₂ + p₂u + 1 is linear in u, so the optimum saturates: u* = −sign(p₂).",
+            'Co-states integrate to p₂ constant and p₁ constant, producing the switching function σ = x₁ + ½x₂|x₂|.',
+            'The trajectory follows u = −sign(σ) and flips sign whenever σ crosses zero.',
+            'RK4 integrates the flow at dt = 4 ms; the readout counts control sign changes and the final miss distance.',
+          ]}
         >
           <PontryaginCard />
         </MathCard>
@@ -588,6 +621,13 @@ export function MathLab() {
           title="Extended Kalman Orbit Determination"
           formula={'x̂ₖ|ₖ = x̂ₖ|ₖ₋₁ + K(y − h(x̂))\nK = Pₖ|ₖ₋₁Hᵀ(HPHᵀ + R)⁻¹\nPₖ|ₖ = (I − KH)P(I − KH)ᵀ + KRKᵀ'}
           intuition="Each range/Doppler fix narrows the uncertainty ellipsoid around the true state; the trace of P is the shrinking area."
+          method={[
+            'Predict the state and covariance over 60 s with the two-body transition matrix and process noise Q.',
+            'Measure range ρ and range-rate ρ̇ from three ground stations, corrupted by Gaussian noise (0.8 km, 1 m/s).',
+            'Linearize the measurement model h(x) around the estimate to build H.',
+            'Update with the Joseph form: K = P Hᵀ(HPHᵀ + R)⁻¹, P = (I − KH)P(I − KH)ᵀ + KRKᵀ.',
+            'Draw the 3σ position ellipse from the eigenvalues and eigenvectors of the position block of P; trace(P) shrinks as fixes arrive.',
+          ]}
         >
           <EkfCard />
         </MathCard>
@@ -596,6 +636,13 @@ export function MathLab() {
           title="Lyapunov Attitude Stabilization"
           formula={'Iω̇ + ω × Iω = τgg + τctrl\nτctrl = −kq qv − kw ω\nV = ½ωᵀIω + kq[(1−q₀)² + qvᵀqv]'}
           intuition="If V is positive and always decreasing, the attitude error must converge to zero: that is Lyapunov stability in one picture."
+          method={[
+            'Rigid-body attitude with quaternion kinematics and inertia I = diag(1000, 900, 700).',
+            'Candidate V = ½ωᵀIω + kq[(1−q₀)² + qvᵀqv] is positive definite.',
+            'Control τ = −kq qv − kw ω makes V̇ = −kw‖ω‖² ≤ 0 along the closed loop.',
+            'Gravity-gradient torque is added as an external disturbance; LaSalle invariance guarantees convergence to the largest invariant set where V̇ = 0.',
+            'Integrate 4000 steps, plot log V, and report the reduction factor V₀ / V.',
+          ]}
         >
           <LyapunovCard />
         </MathCard>
@@ -604,6 +651,13 @@ export function MathLab() {
           title="Relativistic Doppler & Earth Umbra"
           formula={"f′ = f √((1−β)/(1+β)),  β = v_r/c\numbra: ρ⊥ < R⊕ − d(R☉−R⊕)/D☉"}
           intuition="Approaching satellites blue-shift the beacon; passing behind Earth cuts the solar array and drains the battery."
+          method={[
+            'Propagate a 400 km orbit and compute radial velocity v_r = (r_rel · v)/‖r_rel‖ toward a fixed ground station.',
+            'Relativistic Doppler: f′ = f √((1−β)/(1+β)) with β = v_r/c.',
+            'Plot the shift f′ − f across one orbit; the cursor tracks the live orbital phase.',
+            'Eclipse: project onto the Earth–Sun line and test the perpendicular distance against R⊕ − d(R☉−R⊕)/D☉.',
+            'Battery state integrates solar input minus bus load through shadow, with array temperature following illumination.',
+          ]}
         >
           <DopplerCard />
         </MathCard>
