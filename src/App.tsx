@@ -26,6 +26,9 @@ const SHEET_KEYS: Record<string, DirectorSheetId> = {
   d: 'docking',
   g: 'gnc',
   p: 'porkchop',
+  s: 'swarm',
+  c: 'cislunar',
+  x: 'drills',
   v: 'vault',
 };
 

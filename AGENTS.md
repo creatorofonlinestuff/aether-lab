@@ -12,7 +12,9 @@ physics kernel.
 
 ## Routes and API contracts
 
-Frontend routes: single page (`/`), four mission presets rendered client-side.
+Frontend routes: single page (`/`), five mission presets rendered client-side.
+Flight Director sheets: `O` orbit, `D` docking, `G` GNC, `P` porkchop, `S` swarm
+designer, `C` cislunar, `X` crisis drills, `V` vault.
 
 | Route | Runtime | Contract |
 | --- | --- | --- |
@@ -82,3 +84,10 @@ Vercel CLI auth is separate from app runtime; no secrets are baked in.
 - Physics must stay deterministic and testable without a browser.
 - Rust/Wasm is optional at runtime; TypeScript is the always-available fallback.
 - Keep heavy loops out of React render; UI snapshots at ~7 Hz from `MissionWorld`.
+- New next-tier modules: `src/sim/constellationDesigner.ts` (Walker shell, coverage,
+  crosslinks), `src/sim/kessler.ts` (`simulateCascade`, `planAvoidanceBurn`),
+  `src/sim/cislunar.ts` (CR3BP libration points, halo shooting, manifolds,
+  station-keeping) and `src/sim/crisisDrills.ts` (four scored scenarios).
+- Panels: `ConstellationDesigner`, `CislunarPanel`, `CrisisDrillPanel` mounted from
+  `MissionSheets`; `MissionWorld` exposes `loadConstellation`, `injectBreakup` and
+  `setKesslerCascade`.

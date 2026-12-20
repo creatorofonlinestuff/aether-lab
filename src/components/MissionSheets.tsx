@@ -23,6 +23,9 @@ import { VaultPanel } from './VaultPanel';
 import { LunarPanel } from './LunarPanel';
 import { HohmannPanel, KesslerPanel, LaunchPanel } from './PlannerPanels';
 import { DockingHud } from './DockingHud';
+import { ConstellationDesigner } from './ConstellationDesigner';
+import { CislunarPanel } from './CislunarPanel';
+import { CrisisDrillPanel } from './CrisisDrillPanel';
 import type { DirectorSheetId } from './FlightDirectorRail';
 import type { LinkFrameReport } from '../crypto/link';
 
@@ -289,6 +292,42 @@ export function MissionSheets({
         width="wide"
       >
         <PorkchopPanel onInsertPatch={onInsertPatch} />
+      </DirectorSheet>
+
+      <DirectorSheet
+        id="swarm"
+        active={active}
+        onOpenChange={onOpenChange}
+        title="Constellation Designer"
+        subtitle="Walker-Delta shell, ground-station cones, laser crosslinks and the Kessler cascade"
+        badge="SWARM"
+        width="wide"
+      >
+        <ConstellationDesigner world={world} snapshot={snapshot} />
+      </DirectorSheet>
+
+      <DirectorSheet
+        id="cislunar"
+        active={active}
+        onOpenChange={onOpenChange}
+        title="Cislunar Station-Keeping"
+        subtitle="NRHO and Sun-Earth L2 halo, manifold tubes and impulse scheduling"
+        badge="CR3BP"
+        width="wide"
+      >
+        <CislunarPanel onInsertPatch={onInsertPatch} />
+      </DirectorSheet>
+
+      <DirectorSheet
+        id="drills"
+        active={active}
+        onOpenChange={onOpenChange}
+        title="Flight Director Drills"
+        subtitle="Four crisis scenarios scored on Δv, thermal margin and EKF convergence"
+        badge="TRAINING"
+        width="wide"
+      >
+        <CrisisDrillPanel />
       </DirectorSheet>
 
       <DirectorSheet

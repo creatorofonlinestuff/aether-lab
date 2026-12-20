@@ -89,6 +89,7 @@ export interface Snapshot {
   lunarMetrics: LunarMetrics | null;
   lunarTliVyKmS: number;
   lunarPhase: string;
+  kesslerCascade: boolean;
 }
 
 let eventId = 0;
@@ -111,6 +112,7 @@ export class MissionWorld {
   previewOrbit: Orbit | null = null;
   collisions = 0;
   debrisCap = 4000;
+  kesslerCascade = false;
   lunar: LunarMission | null = null;
   lunarVersion = 0;
   powerStates = new Map<string, PowerTelemetry>();
@@ -243,7 +245,7 @@ export class MissionWorld {
     if (this.running && now - this.lastMeshReal > 180) {
       this.updateMesh(now);
     }
-    if (this.presetId === 'kessler' && this.running && now - this.lastCollisionReal > 400) {
+    if ((this.presetId === 'kessler' || this.kesslerCascade) && this.running && now - this.lastCollisionReal > 400) {
       this.checkCollisions();
       this.lastCollisionReal = now;
     }
@@ -346,9 +348,33 @@ export class MissionWorld {
     );
   }
 
+  setKesslerCascade(enabled: boolean): void {
+    this.kesslerCascade = enabled;
+    this.log(`KESSLER CASCADE ${enabled ? 'ARMED' : 'DISARMED'} :: conjunction screening ${enabled ? 'active' : 'standby'}`, enabled ? 'warn' : 'system');
+  }
+
+  /** Replace the live constellation with a designed shell. */
+  loadConstellation(sats: MissionSat[], label = 'WALKER SHELL'): void {
+    if (sats.length === 0) return;
+    this.sats = sats;
+    this.selectedId = sats[0].id;
+    this.debris = [];
+    this.collisions = 0;
+    this.previewOrbit = null;
+    this.powerStates.clear();
+    this.log(`CONSTELLATION LOADED :: ${label} · ${sats.length} spacecraft`, 'system');
+    this.updateMesh(performance.now(), true);
+  }
+
   triggerKesslerBreakup(): boolean {
     if (this.presetId !== 'kessler') return false;
-    const target = this.sats.find((s) => s.id === this.selectedId && s.alive) ?? this.sats.find((s) => s.alive);
+    return this.injectBreakup();
+  }
+
+  /** Fragment the selected vehicle regardless of the active preset. */
+  injectBreakup(targetId?: string): boolean {
+    const target =
+      this.sats.find((s) => s.id === (targetId ?? this.selectedId) && s.alive) ?? this.sats.find((s) => s.alive);
     if (!target) return false;
     const { r, v } = stateFromElements(elementsAtTime(target.orbit, this.clock));
     const fragments = generateBreakup(target.id, r, v, this.clock, 1400, Date.now() % 100000, 'primary');
@@ -517,6 +543,7 @@ export class MissionWorld {
       lunarMetrics: this.lunar?.metrics ?? null,
       lunarTliVyKmS: this.lunar?.initialVyKmS ?? FREE_RETURN_TLI_VY_KM_S,
       lunarPhase: this.lunarPhase(),
+      kesslerCascade: this.kesslerCascade,
     };
   }
 }

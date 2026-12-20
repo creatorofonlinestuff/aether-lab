@@ -3357,3 +3357,266 @@ input[type='range']::-moz-range-thumb {
     line-height: 1.3;
   }
 }
+
+/* ------------------- constellation / cislunar / drills ------------------- */
+
+.designer-sliders {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+  margin-bottom: 11px;
+}
+
+.hint-flex {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 9px;
+}
+
+.toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 10px;
+  margin: 9px 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.toggle-row > span {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.toggle-row b {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 8.5px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+
+.toggle-row small {
+  font-size: 8px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.cislunar-plot {
+  margin-top: 10px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background:
+    radial-gradient(420px 220px at 50% 20%, var(--burgundy-soft), transparent 70%),
+    var(--bg-soft);
+}
+
+.cislunar-plot svg {
+  display: block;
+  width: 100%;
+  height: 220px;
+}
+
+.cislunar-primary {
+  fill: var(--copper);
+  opacity: 0.85;
+}
+
+.cislunar-point {
+  fill: var(--burgundy-bright);
+}
+
+.cislunar-label {
+  fill: var(--muted);
+  font-family: var(--mono);
+  letter-spacing: 0.12em;
+}
+
+.cislunar-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 7px;
+  font-family: var(--mono);
+  font-size: 7px;
+  letter-spacing: 0.12em;
+  color: var(--muted);
+}
+
+.cislunar-legend i {
+  display: inline-block;
+  width: 13px;
+  height: 2px;
+  margin-right: 5px;
+  vertical-align: middle;
+}
+
+.drill-metrics {
+  display: grid;
+  gap: 9px;
+  margin-bottom: 11px;
+}
+
+.drill-metric-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-family: var(--mono);
+  font-size: 7.5px;
+  letter-spacing: 0.12em;
+  color: var(--muted);
+}
+
+.drill-metric-head b {
+  color: var(--ink);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.drill-meter {
+  height: 5px;
+  margin-top: 4px;
+  border-radius: 99px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+
+.drill-meter span {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+  transition: width 320ms var(--ease), background 320ms var(--ease);
+}
+
+.drill-prompt {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid color-mix(in srgb, var(--amber) 30%, var(--line));
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--amber) 6%, var(--surface-2));
+  font-size: 10px;
+  line-height: 1.55;
+  color: var(--ink);
+}
+
+.drill-prompt svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+  color: var(--amber);
+}
+
+.drill-telemetry {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 9px 0;
+}
+
+.drill-telemetry span {
+  padding: 3px 7px;
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  background: var(--surface-2);
+  font-family: var(--mono);
+  font-size: 7px;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
+.drill-actions {
+  display: grid;
+  gap: 7px;
+}
+
+.drill-action {
+  all: unset;
+  cursor: pointer;
+  display: grid;
+  gap: 3px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  transition: background 160ms var(--ease), border-color 160ms var(--ease), transform 160ms var(--ease);
+}
+
+.drill-action:hover {
+  border-color: var(--line-strong);
+  background: var(--surface-3);
+  transform: translateY(-1px);
+}
+
+.drill-action b {
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+
+.drill-action small {
+  font-size: 8.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.drill-score {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--burgundy-bright);
+}
+
+.drill-score-value {
+  font-family: var(--mono);
+  font-size: 26px;
+  font-variant-numeric: tabular-nums;
+}
+
+.drill-score-grade {
+  font-size: 8px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.drill-outcome {
+  display: grid;
+  gap: 8px;
+  margin: 10px 0;
+}
+
+.drill-outcome-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 9px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.drill-outcome-row > span {
+  flex: 1;
+}
+
+@media (max-width: 760px) {
+  .designer-sliders {
+    grid-template-columns: 1fr;
+  }
+  .cislunar-plot svg {
+    height: 170px;
+  }
+}

@@ -1,8 +1,8 @@
-import { Activity, Crosshair, Database, Map, Orbit, Radar } from 'lucide-react';
+import { Activity, AlertTriangle, Compass, Crosshair, Database, Map, Network, Orbit, Radar } from 'lucide-react';
 import { Badge } from './ui/badge';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 
-export type DirectorSheetId = 'orbit' | 'docking' | 'gnc' | 'porkchop' | 'vault';
+export type DirectorSheetId = 'orbit' | 'docking' | 'gnc' | 'porkchop' | 'vault' | 'swarm' | 'cislunar' | 'drills';
 
 interface RailEntry {
   id: DirectorSheetId;
@@ -17,6 +17,9 @@ const ENTRIES: RailEntry[] = [
   { id: 'docking', label: '6-DOF DOCK', hint: 'R-bar / V-bar approach with propellant margins', hotkey: 'D', icon: Crosshair },
   { id: 'gnc', label: 'GNC & KALMAN', hint: 'Six live math models, entry corridor, fault injection', hotkey: 'G', icon: Activity },
   { id: 'porkchop', label: 'PORKCHOP', hint: 'Launch window contour map and multi-burn sequence', hotkey: 'P', icon: Radar },
+  { id: 'swarm', label: 'SWARM', hint: 'Walker-Delta designer, station coverage, crosslinks and Kessler cascade', hotkey: 'S', icon: Network },
+  { id: 'cislunar', label: 'CISLUNAR', hint: 'NRHO and Sun-Earth L2 halo, manifold tubes and station-keeping', hotkey: 'C', icon: Compass },
+  { id: 'drills', label: 'CRISIS', hint: 'Four flight-director anomaly drills with scored debriefs', hotkey: 'X', icon: AlertTriangle },
   { id: 'vault', label: 'TLE & VAULT', hint: 'NORAD element sets, exports and persisted mission state', hotkey: 'V', icon: Database },
 ];
 

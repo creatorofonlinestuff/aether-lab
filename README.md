@@ -69,6 +69,22 @@ Live: **https://aether-lab-ten.vercel.app** · Repo: **https://github.com/creato
   the payload hash and both signatures to pass.
 - Full format, key derivation, threat model and limitations: [`CRYPTO_SPEC.md`](CRYPTO_SPEC.md).
 
+## Level 5 · Swarm Design, Cislunar Station-Keeping & Crisis Drills
+
+- **Walker-Delta constellation designer** - live `i : T / P / F` shell editing with
+  RAAN spacing `360/P` and inter-plane phasing `F·360/T`, one-click load into the 3D scene.
+- **Coverage cones and laser crosslinks** - minimum-elevation footprint
+  `ψ = acos(R cos ε / r) − ε`, per-station access tables, and Earth-occulted optical
+  ISL edges with speed-of-light latency.
+- **Kessler cascade screening** - fragmentation cloud propagation against a protected
+  constellation, conjunction counting and minimum-norm radial avoidance burns.
+- **Cislunar CR3BP lab** - differential-correction shooting of the Gateway NRHO, an
+  Earth-Moon L1 halo and a Sun-Earth L2 halo; stable/unstable manifold tubes from the
+  monodromy matrix; least-squares station-keeping impulse schedules.
+- **Flight-director crisis drills** - four playable anomaly scenarios (LOX rupture,
+  reaction-wheel saturation, star-tracker blinding, entry-corridor narrowing) scored on
+  Δv efficiency, thermal margin and EKF convergence.
+
 ## Polyglot architecture
 
 ```
