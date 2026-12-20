@@ -24,6 +24,7 @@ import { LunarPanel } from './LunarPanel';
 import { HohmannPanel, KesslerPanel, LaunchPanel } from './PlannerPanels';
 import { DockingHud } from './DockingHud';
 import type { DirectorSheetId } from './FlightDirectorRail';
+import type { LinkFrameReport } from '../crypto/link';
 
 interface MissionSheetsProps {
   world: MissionWorld;
@@ -43,6 +44,11 @@ interface MissionSheetsProps {
   onExportTle: () => void;
   onExportJson: () => void;
   onImportTle: (text: string) => void;
+  linkReports: LinkFrameReport[];
+  replayResult: string;
+  onExportSignedTle: () => void;
+  onExportSignedDockingLog: () => void;
+  onReplayCommand: () => void;
 }
 
 const KIND_LABEL: Record<string, string> = {
@@ -107,6 +113,11 @@ export function MissionSheets({
   onExportTle,
   onExportJson,
   onImportTle,
+  linkReports,
+  replayResult,
+  onExportSignedTle,
+  onExportSignedDockingLog,
+  onReplayCommand,
 }: MissionSheetsProps) {
   return (
     <>
@@ -336,6 +347,11 @@ export function MissionSheets({
           onExportTle={onExportTle}
           onExportJson={onExportJson}
           onImportTle={onImportTle}
+          linkReports={linkReports}
+          replayResult={replayResult}
+          onExportSignedTle={onExportSignedTle}
+          onExportSignedDockingLog={onExportSignedDockingLog}
+          onReplayCommand={onReplayCommand}
         />
       </DirectorSheet>
     </>

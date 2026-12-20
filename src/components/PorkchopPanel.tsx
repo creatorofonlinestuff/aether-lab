@@ -50,10 +50,10 @@ const colorFor = (t: number): [number, number, number] => {
   return COLOR_STOPS[COLOR_STOPS.length - 1][1];
 };
 
-const PAD_LEFT = 30;
-const PAD_TOP = 10;
-const PAD_RIGHT = 8;
-const PAD_BOTTOM = 20;
+const PAD_LEFT = 36;
+const PAD_TOP = 14;
+const PAD_RIGHT = 12;
+const PAD_BOTTOM = 26;
 
 export function PorkchopPanel({ onInsertPatch }: PorkchopPanelProps) {
   const [target, setTarget] = useState<PorkchopTarget>('mars');
@@ -142,18 +142,20 @@ export function PorkchopPanel({ onInsertPatch }: PorkchopPanelProps) {
       ctx.strokeStyle = 'rgba(150, 140, 125, 0.35)';
       ctx.strokeRect(PAD_LEFT, PAD_TOP, plotW, plotH);
 
-      ctx.fillStyle = 'rgba(220, 210, 195, 0.55)';
-      ctx.font = '7px "JetBrains Mono", monospace';
-      ctx.fillText(`${result.departureDays[0].toFixed(0)}d`, PAD_LEFT, h - 8);
-      ctx.fillText(`${result.departureDays[cols - 1].toFixed(0)}d`, PAD_LEFT + plotW - 18, h - 8);
-      ctx.fillText('DEPARTURE', PAD_LEFT + plotW / 2 - 24, h - 8);
+      ctx.fillStyle = 'rgba(236, 228, 216, 0.82)';
+      ctx.font = '8.5px "JetBrains Mono", monospace';
+      ctx.fillText(`${result.departureDays[0].toFixed(0)}d`, PAD_LEFT, h - 14);
+      ctx.fillText(`${result.departureDays[cols - 1].toFixed(0)}d`, PAD_LEFT + plotW - 20, h - 14);
+      ctx.fillStyle = 'rgba(236, 228, 216, 0.55)';
+      ctx.fillText('DEPARTURE', PAD_LEFT + plotW / 2 - 26, h - 14);
       ctx.save();
-      ctx.translate(9, PAD_TOP + plotH / 2 + 20);
+      ctx.translate(10, PAD_TOP + plotH / 2 + 26);
       ctx.rotate(-Math.PI / 2);
       ctx.fillText('ARRIVAL', 0, 0);
       ctx.restore();
-      ctx.fillText(`${result.arrivalDays[rows - 1].toFixed(0)}d`, 2, PAD_TOP + 8);
-      ctx.fillText(`${result.arrivalDays[0].toFixed(0)}d`, 2, PAD_TOP + plotH);
+      ctx.fillStyle = 'rgba(236, 228, 216, 0.82)';
+      ctx.fillText(`${result.arrivalDays[rows - 1].toFixed(0)}d`, 3, PAD_TOP + 8);
+      ctx.fillText(`${result.arrivalDays[0].toFixed(0)}d`, 3, PAD_TOP + plotH);
 
       const mark = (index: { row: number; col: number }, color: string, label?: string) => {
         const x = PAD_LEFT + (index.col / (cols - 1)) * plotW;
@@ -175,6 +177,7 @@ export function PorkchopPanel({ onInsertPatch }: PorkchopPanelProps) {
         ctx.stroke();
         if (label) {
           ctx.fillStyle = color;
+          ctx.font = '8.5px "JetBrains Mono", monospace';
           ctx.fillText(label, x + 8, y - 6);
         }
       };
@@ -215,13 +218,18 @@ export function PorkchopPanel({ onInsertPatch }: PorkchopPanelProps) {
         ctx.stroke();
       }
       const drawBody = (p: [number, number, number], color: string, label: string) => {
+        const bx = cx + p[0] * scale;
+        const by = cy - p[1] * scale;
         ctx.fillStyle = color;
         ctx.beginPath();
-        ctx.arc(cx + p[0] * scale, cy - p[1] * scale, 2.4, 0, Math.PI * 2);
+        ctx.arc(bx, by, 2.4, 0, Math.PI * 2);
         ctx.fill();
-        ctx.fillStyle = 'rgba(220, 210, 195, 0.65)';
-        ctx.font = '7px "JetBrains Mono", monospace';
-        ctx.fillText(label, cx + p[0] * scale + 5, cy - p[1] * scale - 4);
+        ctx.font = '8px "JetBrains Mono", monospace';
+        const width = ctx.measureText(label).width;
+        ctx.fillStyle = 'rgba(13, 11, 9, 0.78)';
+        ctx.fillRect(bx + 4, by - 12, width + 5, 10);
+        ctx.fillStyle = 'rgba(236, 228, 216, 0.82)';
+        ctx.fillText(label, bx + 6, by - 4);
       };
       drawBody(geo.r1, '#6fa8a0', geo.body1Name);
       drawBody(geo.r2, '#d9a05b', geo.body2Name);
@@ -229,9 +237,12 @@ export function PorkchopPanel({ onInsertPatch }: PorkchopPanelProps) {
       ctx.beginPath();
       ctx.arc(cx, cy, target === 'mars' ? 4 : 3, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = 'rgba(220, 210, 195, 0.45)';
-      ctx.font = '7px "JetBrains Mono", monospace';
-      ctx.fillText(geo.centerName, cx + 6, cy + 12);
+      ctx.font = '8px "JetBrains Mono", monospace';
+      const centerWidth = ctx.measureText(geo.centerName).width;
+      ctx.fillStyle = 'rgba(13, 11, 9, 0.78)';
+      ctx.fillRect(cx + 5, cy + 4, centerWidth + 5, 10);
+      ctx.fillStyle = 'rgba(236, 228, 216, 0.68)';
+      ctx.fillText(geo.centerName, cx + 7, cy + 12);
     },
     [selected?.departureDay, selected?.arrivalDay, target],
   );

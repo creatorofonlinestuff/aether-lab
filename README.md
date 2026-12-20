@@ -57,6 +57,18 @@ Live: **https://aether-lab-ten.vercel.app** · Repo: **https://github.com/creato
 - **NORAD TLE import** - paste or upload a `.tle` file from the Mission Vault; parsed
   objects merge into the active constellation (round-trip tested against the exporter).
 
+## Level 4 · Authenticated Space Link & Dual-Signed Vault
+
+- **Ascon-128a + BLAKE3 sequence frames** - every simulated ground-station uplink and
+  downlink is sealed with the NIST lightweight AEAD (KAT-validated against ascon-c),
+  authenticated again with a keyed BLAKE3 MAC, and protected by a 64-frame replay
+  window. The Mission Vault shows live sequence numbers, MAC prefixes and verified
+  frames, plus a replay-attack test.
+- **ML-DSA-65 + Ed25519 dual signatures** - exported TLE constellations and docking logs
+  are signed with both a post-quantum and a classical signature. Verification requires
+  the payload hash and both signatures to pass.
+- Full format, key derivation, threat model and limitations: [`CRYPTO_SPEC.md`](CRYPTO_SPEC.md).
+
 ## Polyglot architecture
 
 ```
@@ -110,7 +122,8 @@ npm run dev
 
 ```powershell
 npx tsc --noEmit -p tsconfig.app.json   # TypeScript
-npx vitest run                         # TS: Kepler, routing, DSL, Kessler, launch math
+npx oxlint                             # TS/React lint
+npx vitest run                         # TS: Kepler, routing, DSL, Kessler, launch math, crypto
 go test ./...                          # Go edge router
 python -m pytest tests/python -q       # Python optimizer
 cd rust-orbital; cargo test            # Rust kernel

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MissionWorld, type Snapshot } from './sim/world';
 import type { PresetId } from './sim/presets';
 import { TopBar } from './components/TopBar';
@@ -13,6 +13,9 @@ import { initOrbitalKernel } from './wasm/orbitalKernel';
 import { loadVault, saveVault, type ThemeId, type UiMode, type VaultData } from './state/vault';
 import { constellationToTle, exportMissionJson, parseTle } from './export/tle';
 import { downloadText } from './ui/download';
+import { SpaceLink, type LinkFrameReport } from './crypto/link';
+import { createDualKeyPair, signDocument, verifyDocument, type DualKeyPair, type SignedKind } from './crypto/signer';
+import { randomBytes } from './crypto/random';
 
 const DEFAULT_BURN_SCRIPT = `AT T+00:01:00 BURN PROGRADE 250 m/s;
 AT T+00:03:00 BURN NORMAL -40 m/s;
@@ -35,6 +38,16 @@ export default function App() {
   const [activeSheet, setActiveSheet] = useState<DirectorSheetId | null>(null);
   const [groundTrackOpen, setGroundTrackOpen] = useState(false);
   const [snapshot, setSnapshot] = useState<Snapshot>(() => world.snapshot());
+  const [linkReports, setLinkReports] = useState<LinkFrameReport[]>([]);
+  const [replayResult, setReplayResult] = useState('');
+  const linkRef = useRef<SpaceLink | null>(null);
+  const keysRef = useRef<DualKeyPair | null>(null);
+
+  const getLink = useCallback((): SpaceLink => (linkRef.current ??= new SpaceLink(randomBytes(32))), []);
+  const getKeys = useCallback((): DualKeyPair => (keysRef.current ??= createDualKeyPair()), []);
+  const recordLinkReports = useCallback((reports: LinkFrameReport[]) => {
+    setLinkReports((prev) => [...prev, ...reports].slice(-6));
+  }, []);
 
   const sync = useCallback(() => setSnapshot(world.snapshot()), [world]);
 
@@ -115,6 +128,14 @@ export default function App() {
         burnScripts: [script, ...vault.burnScripts.filter((s) => s !== script)].slice(0, 20),
       }),
     );
+    const link = getLink();
+    const commands = script
+      .split(/\n|;/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .slice(0, 4);
+    recordLinkReports(commands.map((command) => link.sendCommand(command, Date.now())));
+    setReplayResult('');
   };
 
   const recordDockingScore = (score: number, note: string) => {
@@ -161,7 +182,37 @@ export default function App() {
         burnScripts: [burnScript, ...vault.burnScripts.filter((s) => s !== burnScript)].slice(0, 20),
       }),
     );
+    recordLinkReports([
+      getLink().sendTelemetry({
+        preset: world.presetId,
+        clock: world.clock,
+        sats: world.sats.length,
+        commands: world.commands.length,
+      }),
+    ]);
     world.log('MISSION VAULT :: snapshot persisted to localStorage', 'system');
+  };
+
+  const exportSigned = (kind: SignedKind, filename: string, payload: string) => {
+    const doc = signDocument(kind, payload, getKeys());
+    const check = verifyDocument(doc);
+    downloadText(filename, JSON.stringify(doc, null, 2), 'application/json');
+    world.log(
+      `DUAL-SIGNED EXPORT :: ${kind.toUpperCase()} :: ${check.valid ? 'VERIFIED' : 'REJECTED'} (Ed25519 + ML-DSA-65)`,
+      check.valid ? 'system' : 'warn',
+    );
+  };
+
+  const exportSignedTle = () => exportSigned('tle', 'aether-lab-constellation.signed.json', constellationToTle(world.sats));
+
+  const exportSignedDockingLog = () => {
+    const log = vault.dockingScores.map((entry) => ({ ...entry, iso: new Date(entry.at).toISOString() }));
+    exportSigned('docking-log', 'aether-lab-docking.signed.json', JSON.stringify(log, null, 2));
+  };
+
+  const replayCommand = () => {
+    const result = getLink().replayLastCommand();
+    setReplayResult(result.accepted ? 'ACCEPTED' : `REJECTED :: ${(result.reason ?? 'unknown').toUpperCase()}`);
   };
 
   const tickerEvents = useMemo(() => snapshot.events, [snapshot.events]);
@@ -214,6 +265,11 @@ export default function App() {
               onExportTle={exportTle}
               onExportJson={exportJson}
               onImportTle={importTle}
+              linkReports={linkReports}
+              replayResult={replayResult}
+              onExportSignedTle={exportSignedTle}
+              onExportSignedDockingLog={exportSignedDockingLog}
+              onReplayCommand={replayCommand}
             />
           </section>
         </main>

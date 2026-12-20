@@ -445,6 +445,11 @@ select {
   padding: 12px 14px;
 }
 
+.panel-head.sub-head {
+  margin: 14px -14px 10px;
+  border-top: 1px solid var(--line);
+}
+
 .empty-note {
   font-size: 9px;
   letter-spacing: 0.12em;

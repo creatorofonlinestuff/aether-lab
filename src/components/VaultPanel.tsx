@@ -1,5 +1,7 @@
 ﻿import type { Snapshot } from '../sim/world';
 import type { VaultData } from '../state/vault';
+import type { LinkFrameReport } from '../crypto/link';
+import { Badge } from './ui/badge';
 
 interface VaultPanelProps {
   vault: VaultData;
@@ -8,9 +10,26 @@ interface VaultPanelProps {
   onExportTle: () => void;
   onExportJson: () => void;
   onImportTle: (text: string) => void;
+  linkReports?: LinkFrameReport[];
+  replayResult?: string;
+  onExportSignedTle?: () => void;
+  onExportSignedDockingLog?: () => void;
+  onReplayCommand?: () => void;
 }
 
-export function VaultPanel({ vault, snapshot, onSave, onExportTle, onExportJson, onImportTle }: VaultPanelProps) {
+export function VaultPanel({
+  vault,
+  snapshot,
+  onSave,
+  onExportTle,
+  onExportJson,
+  onImportTle,
+  linkReports = [],
+  replayResult = '',
+  onExportSignedTle,
+  onExportSignedDockingLog,
+  onReplayCommand,
+}: VaultPanelProps) {
   return (
     <section className="panel">
       <div className="panel-head">
@@ -37,6 +56,14 @@ export function VaultPanel({ vault, snapshot, onSave, onExportTle, onExportJson,
             />
           </label>
         </div>
+        {onExportSignedTle && (
+          <div className="vault-actions">
+            <button className="ghost-btn" onClick={onExportSignedTle}>SIGNED TLE</button>
+            {onExportSignedDockingLog && (
+              <button className="ghost-btn" onClick={onExportSignedDockingLog}>SIGNED DOCKING LOG</button>
+            )}
+          </div>
+        )}
         <div className="vault-note">
           SELF-HEALING LOCALSTORAGE · CORRUPT DOCUMENTS RECOVER TO DEFAULTS · {vault.burnScripts.length} SCRIPTS · {vault.dockingScores.length} DOCKING SCORES
         </div>
@@ -64,6 +91,37 @@ export function VaultPanel({ vault, snapshot, onSave, onExportTle, onExportJson,
             ))}
           </div>
         )}
+        <div className="panel-head sub-head">
+          <span className="panel-title">Authenticated Space Link</span>
+          <span className="panel-meta">ASCON-128a · BLAKE3 MAC</span>
+        </div>
+        {linkReports.length === 0 ? (
+          <div className="vault-note">ARM A BURN OR SAVE A SNAPSHOT TO SEAL SEQUENCED UPLINK / DOWNLINK FRAMES.</div>
+        ) : (
+          <div className="score-list">
+            {linkReports
+              .slice()
+              .reverse()
+              .map((report) => (
+                <div key={`${report.direction}-${report.sequence}-${report.at}`} className="score-row">
+                  <span>
+                    <Badge variant={report.verified ? 'ok' : 'danger'}>{report.direction === 'uplink' ? 'UP' : 'DOWN'}</Badge>{' '}
+                    SEQ {report.sequence} · MAC {report.macPrefix}
+                  </span>
+                  <b>{report.verified ? 'VERIFIED' : 'REJECTED'}</b>
+                </div>
+              ))}
+          </div>
+        )}
+        {onReplayCommand && (
+          <div className="vault-actions">
+            <button className="ghost-btn" onClick={onReplayCommand}>REPLAY TEST</button>
+            {replayResult && <Badge variant={replayResult === 'ACCEPTED' ? 'danger' : 'ok'}>{replayResult}</Badge>}
+          </div>
+        )}
+        <div className="vault-note">
+          DUAL-SIGNED EXPORTS :: ML-DSA-65 + ED25519 · REPLAY WINDOW 64 FRAMES
+        </div>
         <div className="vault-note">PRESET {snapshot.presetName.toUpperCase()} · {snapshot.sats.length} OBJECTS · {snapshot.commands.length} COMMANDS</div>
       </div>
     </section>
