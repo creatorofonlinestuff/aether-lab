@@ -39,6 +39,24 @@ Live: **https://aether-lab-ten.vercel.app** · Repo: **https://github.com/creato
 - **Ground-track inset** - live Mercator map with constellation tracks, footprint swath
   and station markers.
 
+## Level 3 · Interplanetary Windows, Entry & Fault-Tolerant GNC
+
+- **Lambert porkchop plotter** - Earth→Mars and LEO→Moon departure/arrival grids
+  (Stumpff universal variables), marching-squares Δv contours, hover/pin window
+  inspection, Hohmann / bi-elliptic baselines, fuel-budget margin and one-click
+  handoff of the departure Δv to the Flight Computer.
+- **Atmospheric entry & aerobraking solver** - exponential atmosphere, Sutton-Graves
+  stagnation heating `q̇ = k√(ρ/Rn)·v³`, planar lifting entry with RK4, bank-angle
+  modulation (heat-rate hold / G-load hold / manual), Chapman corridor scan with
+  capture-vs-skip classification, heat load and peak-load margins.
+- **Fault-tolerant GNC** - star-tracker Sun blinding, IMU gyro bias and stuck-open
+  thruster injection. The supervisor rejects outliers with innovation gating,
+  re-acquires after a gating timeout, estimates gyro bias, and isolates the stuck
+  valve onto the redundant thruster set. Naive vs fault-tolerant pointing error,
+  detection latency and recovery are plotted live.
+- **NORAD TLE import** - paste or upload a `.tle` file from the Mission Vault; parsed
+  objects merge into the active constellation (round-trip tested against the exporter).
+
 ## Polyglot architecture
 
 ```

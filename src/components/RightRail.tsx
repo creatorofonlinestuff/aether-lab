@@ -2,11 +2,14 @@ import type { MissionWorld, Snapshot } from '../sim/world';
 import type { UiMode, VaultData } from '../state/vault';
 import { AudioConsole } from './AudioConsole';
 import { BurnConsole } from './BurnConsole';
+import { EntryPanel } from './EntryPanel';
+import { FaultInjectionPanel } from './FaultInjectionPanel';
 import { GncCopilotPanel } from './GncCopilotPanel';
 import { LunarPanel } from './LunarPanel';
 import { MathLab } from './MathLab';
 import { MeshPanel } from './MeshPanel';
 import { HohmannPanel, KesslerPanel, LaunchPanel } from './PlannerPanels';
+import { PorkchopPanel } from './PorkchopPanel';
 import { TelemetryPanel } from './TelemetryPanel';
 import { VaultPanel } from './VaultPanel';
 
@@ -22,6 +25,7 @@ interface RightRailProps {
   onSaveVault: () => void;
   onExportTle: () => void;
   onExportJson: () => void;
+  onImportTle: (text: string) => void;
 }
 
 export function RightRail({
@@ -36,6 +40,7 @@ export function RightRail({
   onSaveVault,
   onExportTle,
   onExportJson,
+  onImportTle,
 }: RightRailProps) {
   return (
     <aside className="right-rail">
@@ -54,18 +59,22 @@ export function RightRail({
         />
       )}
       {mode === 'gnc' && (
-        <GncCopilotPanel world={world} snapshot={snapshot} onInsertPatch={onInsertPatch} />
-      )}
-      {mode === 'gnc' && <MathLab />}
-      {mode === 'gnc' && <AudioConsole world={world} snapshot={snapshot} />}
-      {mode === 'gnc' && (
-        <VaultPanel
-          vault={vault}
-          snapshot={snapshot}
-          onSave={onSaveVault}
-          onExportTle={onExportTle}
-          onExportJson={onExportJson}
-        />
+        <>
+          <MathLab />
+          <PorkchopPanel onInsertPatch={onInsertPatch} />
+          <EntryPanel />
+          <FaultInjectionPanel />
+          <GncCopilotPanel world={world} snapshot={snapshot} onInsertPatch={onInsertPatch} />
+          <AudioConsole world={world} snapshot={snapshot} />
+          <VaultPanel
+            vault={vault}
+            snapshot={snapshot}
+            onSave={onSaveVault}
+            onExportTle={onExportTle}
+            onExportJson={onExportJson}
+            onImportTle={onImportTle}
+          />
+        </>
       )}
       {snapshot.presetId === 'hohmann' && <LaunchPanel />}
     </aside>

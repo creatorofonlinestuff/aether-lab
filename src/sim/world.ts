@@ -283,8 +283,7 @@ export class MissionWorld {
     });
   }
 
-  private deployPayload(parent: MissionSat, name: string, t: number): void {
-    const el = elementsAtTime(parent.orbit, t);
+  private deployPayload(parent: MissionSat, name: string, t: number): void {    const el = elementsAtTime(parent.orbit, t);
     const child: MissionSat = {
       id: `PAY-${this.sats.length + 1}-${Math.floor(t)}`,
       name,
@@ -302,6 +301,19 @@ export class MissionWorld {
       },
     };
     this.sats.push(child);
+  }
+
+  /** Merge imported TLE objects into the active constellation. */
+  addImportedSatellites(imported: { name: string; orbit: Orbit }[]): number {
+    if (imported.length === 0) return 0;
+    const created = imported.map((entry) =>
+      makeSat(entry.name, entry.orbit, 'payload', '#34d399', 400),
+    );
+    this.sats.push(...created);
+    this.selectedId = created[0].id;
+    this.log(`TLE IMPORT :: ${created.length} object(s) merged into ${this.presetId.toUpperCase()}`, 'system');
+    this.updateMesh(performance.now(), true);
+    return created.length;
   }
 
   scheduleScript(source: string): { ok: boolean; errors: string[] } {

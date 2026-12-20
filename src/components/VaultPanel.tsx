@@ -7,9 +7,10 @@ interface VaultPanelProps {
   onSave: () => void;
   onExportTle: () => void;
   onExportJson: () => void;
+  onImportTle: (text: string) => void;
 }
 
-export function VaultPanel({ vault, snapshot, onSave, onExportTle, onExportJson }: VaultPanelProps) {
+export function VaultPanel({ vault, snapshot, onSave, onExportTle, onExportJson, onImportTle }: VaultPanelProps) {
   return (
     <section className="panel">
       <div className="panel-head">
@@ -21,6 +22,20 @@ export function VaultPanel({ vault, snapshot, onSave, onExportTle, onExportJson 
           <button className="primary-btn" onClick={onSave}>SAVE SNAPSHOT</button>
           <button className="ghost-btn" onClick={onExportTle}>EXPORT TLE</button>
           <button className="ghost-btn" onClick={onExportJson}>EXPORT JSON</button>
+          <label className="ghost-btn" style={{ cursor: 'pointer' }}>
+            IMPORT TLE
+            <input
+              type="file"
+              accept=".tle,.txt"
+              style={{ display: 'none' }}
+              onChange={async (event) => {
+                const file = event.target.files?.[0];
+                if (!file) return;
+                onImportTle(await file.text());
+                event.target.value = '';
+              }}
+            />
+          </label>
         </div>
         <div className="vault-note">
           SELF-HEALING LOCALSTORAGE · CORRUPT DOCUMENTS RECOVER TO DEFAULTS · {vault.burnScripts.length} SCRIPTS · {vault.dockingScores.length} DOCKING SCORES

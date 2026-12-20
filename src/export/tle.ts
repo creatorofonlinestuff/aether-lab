@@ -1,5 +1,5 @@
 import type { Orbit } from '../sim/orbit';
-import { R_EARTH, RAD } from '../sim/constants';
+import { MU_EARTH, R_EARTH, RAD, DEG } from '../sim/constants';
 import type { MissionSat } from '../sim/constellations';
 
 export function tleChecksum(line: string): number {
@@ -68,4 +68,62 @@ export function exportMissionJson(data: unknown): string {
     null,
     2,
   );
+}
+
+export interface ParsedTle {
+  name: string;
+  noradId: number;
+  orbit: Orbit;
+}
+
+/** Parse one or more NORAD two-line element sets back into osculating orbits. */
+export function parseTle(text: string): ParsedTle[] {
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.replace(/\s+$/, ''))
+    .filter((line) => line.length > 0);
+  const parsed: ParsedTle[] = [];
+  let index = 0;
+  while (index < lines.length) {
+    let name = 'IMPORTED';
+    if (!lines[index].startsWith('1 ') && !lines[index].startsWith('2 ')) {
+      name = lines[index].replace(/^0\s+/, '').trim() || 'IMPORTED';
+      index++;
+    }
+    if (index + 1 >= lines.length) break;
+    const line1 = lines[index];
+    const line2 = lines[index + 1];
+    if (!line1.startsWith('1 ') || !line2.startsWith('2 ')) {
+      index++;
+      continue;
+    }
+    const noradId = Number.parseInt(line1.slice(2, 7), 10);
+    const epochYear = Number.parseInt(line1.slice(18, 20), 10);
+    const epochDay = Number.parseFloat(line1.slice(20, 32));
+    const inclination = Number.parseFloat(line2.slice(8, 16)) * DEG;
+    const raan = Number.parseFloat(line2.slice(17, 25)) * DEG;
+    const eccentricity = Number.parseFloat(`0.${line2.slice(26, 33).trim()}`);
+    const argp = Number.parseFloat(line2.slice(34, 42)) * DEG;
+    const meanAnomaly = Number.parseFloat(line2.slice(43, 51)) * DEG;
+    const meanMotionRevDay = Number.parseFloat(line2.slice(52, 63));
+    const valid = [inclination, raan, eccentricity, argp, meanAnomaly, meanMotionRevDay].every(
+      (value) => Number.isFinite(value),
+    );
+    if (valid && meanMotionRevDay > 0) {
+      const n = (meanMotionRevDay * 2 * Math.PI) / 86400;
+      const a = Math.cbrt(MU_EARTH / (n * n));
+      if (a > R_EARTH) {
+        const epoch =
+          (Number.isFinite(epochYear) ? 2000 + epochYear - 2000 : 26) * 365.25 * 86400 +
+          (Number.isFinite(epochDay) ? epochDay - 1 : 0) * 86400;
+        parsed.push({
+          name,
+          noradId: Number.isFinite(noradId) ? noradId : 90000,
+          orbit: { a, e: Math.min(eccentricity, 0.999), i: inclination, raan, argp, M: meanAnomaly, epoch },
+        });
+      }
+    }
+    index += 2;
+  }
+  return parsed;
 }

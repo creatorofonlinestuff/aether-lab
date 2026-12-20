@@ -11,7 +11,7 @@ import { DockingHud } from './components/DockingHud';
 import { GroundTrackMap } from './components/GroundTrackMap';
 import { initOrbitalKernel } from './wasm/orbitalKernel';
 import { loadVault, saveVault, type ThemeId, type UiMode, type VaultData } from './state/vault';
-import { constellationToTle, exportMissionJson } from './export/tle';
+import { constellationToTle, exportMissionJson, parseTle } from './export/tle';
 import { downloadText } from './ui/download';
 
 const DEFAULT_BURN_SCRIPT = `AT T+00:01:00 BURN PROGRADE 250 m/s;
@@ -137,6 +137,13 @@ export default function App() {
     );
   };
 
+  const importTle = (text: string) => {
+    const parsed = parseTle(text);
+    const added = world.addImportedSatellites(parsed.map((entry) => ({ name: entry.name, orbit: entry.orbit })));
+    if (added === 0) world.log('TLE IMPORT :: no valid elements found', 'warn');
+    sync();
+  };
+
   const saveSnapshotToVault = () => {
     setVault(
       saveVault({
@@ -189,6 +196,7 @@ export default function App() {
           onSaveVault={saveSnapshotToVault}
           onExportTle={exportTle}
           onExportJson={exportJson}
+          onImportTle={importTle}
         />
       </main>
       <EventTicker events={tickerEvents} />

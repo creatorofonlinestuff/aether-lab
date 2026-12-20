@@ -1,5 +1,5 @@
 ﻿import { describe, expect, it } from 'vitest';
-import { constellationToTle, orbitToTle, tleChecksum } from '../tle';
+import { constellationToTle, orbitToTle, parseTle, tleChecksum } from '../tle';
 
 const orbit = { a: 7000, e: 0.0012, i: 0.9, raan: 1.2, argp: 0.4, M: 2.2, epoch: 0 };
 
@@ -37,5 +37,36 @@ describe('NORAD TLE export', () => {
     expect(text.split('\n')).toHaveLength(6);
     expect(text).toContain('1 90300U');
     expect(text).toContain('1 90301U');
+  });
+});
+
+describe('NORAD TLE import', () => {
+  it('round-trips an exported TLE back to orbital elements', () => {
+    const parsed = parseTle(orbitToTle('AETHER-1', orbit, { noradId: 90201, epochDay: 42.5 }).join('\n'));
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0].name).toBe('AETHER-1');
+    expect(parsed[0].noradId).toBe(90201);
+    expect(parsed[0].orbit.a).toBeCloseTo(orbit.a, 1);
+    expect(parsed[0].orbit.e).toBeCloseTo(orbit.e, 6);
+    expect(parsed[0].orbit.i).toBeCloseTo(orbit.i, 4);
+    expect(parsed[0].orbit.raan).toBeCloseTo(orbit.raan, 4);
+    expect(parsed[0].orbit.argp).toBeCloseTo(orbit.argp, 4);
+    expect(parsed[0].orbit.M).toBeCloseTo(orbit.M, 4);
+  });
+
+  it('parses a multi-satellite constellation export', () => {
+    const sats = [
+      { id: 'A', name: 'SAT-A', kind: 'leo' as const, color: '#fff', orbit, massKg: 1, alive: true },
+      { id: 'B', name: 'SAT-B', kind: 'leo' as const, color: '#fff', orbit, massKg: 1, alive: true },
+    ];
+    const parsed = parseTle(constellationToTle(sats, 90300));
+    expect(parsed).toHaveLength(2);
+    expect(parsed.map((p) => p.name)).toEqual(['SAT-A', 'SAT-B']);
+  });
+
+  it('ignores malformed input', () => {
+    expect(parseTle('not a tle')).toHaveLength(0);
+    expect(parseTle('')).toHaveLength(0);
+    expect(parseTle('1 broken\n2 also broken')).toHaveLength(0);
   });
 });
