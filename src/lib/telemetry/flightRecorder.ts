@@ -77,12 +77,13 @@ export class MemoryFrameStore implements FrameStore {
 /** Durable IndexedDB store used by the browser console. */
 export class IndexedDbFrameStore implements FrameStore {
   private db: Promise<IDBDatabase> | null = null;
+  private readonly databaseName: string;
+  private readonly storeName: string;
 
-  constructor(
-    private readonly databaseName = 'aether-flight-recorder',
-    private readonly storeName = 'frames',
-  ) {
+  constructor(databaseName = 'aether-flight-recorder', storeName = 'frames') {
     if (typeof indexedDB === 'undefined') throw new Error('IndexedDB is not available in this environment');
+    this.databaseName = databaseName;
+    this.storeName = storeName;
   }
 
   private open(): Promise<IDBDatabase> {
@@ -154,14 +155,10 @@ export class MerkleFlightRecorder {
   private seq: number;
   private time: number;
   readonly seed: string;
+  private readonly store: FrameStore;
 
-  private constructor(
-    private readonly store: FrameStore,
-    seed: string,
-    tips: string[],
-    seq: number,
-    time: number,
-  ) {
+  private constructor(store: FrameStore, seed: string, tips: string[], seq: number, time: number) {
+    this.store = store;
     this.seed = seed;
     this.leaves = [...tips];
     this.branch = [...tips];

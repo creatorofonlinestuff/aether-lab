@@ -64,8 +64,10 @@ class ByteWriter {
 class ByteReader {
   private view: DataView;
   private offset = 0;
+  private data: Uint8Array;
 
-  constructor(private data: Uint8Array) {
+  constructor(data: Uint8Array) {
+    this.data = data;
     this.view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   }
 
@@ -159,8 +161,11 @@ class BitWriter {
 
 class BitReader {
   private position = 0;
+  private data: Uint8Array;
 
-  constructor(private data: Uint8Array) {}
+  constructor(data: Uint8Array) {
+    this.data = data;
+  }
 
   bit(): number {
     const byte = this.data[this.position >> 3];

@@ -391,6 +391,7 @@ export interface NavFaults {
   reactionWheelSaturation: boolean;
   thrusterStuckOpen: boolean;
   solarStorm: boolean;
+  commsBlackout: boolean;
 }
 
 export interface NavigationDrillConfig {
@@ -436,6 +437,7 @@ export const DEFAULT_NAV_FAULTS: NavFaults = {
   reactionWheelSaturation: true,
   thrusterStuckOpen: true,
   solarStorm: true,
+  commsBlackout: true,
 };
 
 /** Deterministic fault-injection navigation drill (MEKF attitude + UKF orbit). */
@@ -455,7 +457,7 @@ export function runNavigationDrill(config: NavigationDrillConfig): NavigationDri
   const mekf = new Mekf(
     quatNormalize([0.998, 0.025, -0.01, 0.012]),
     [0, 0, 0],
-    identity(6).map((row, i) => row.map((v, j) => (i === j ? (i < 3 ? (0.8 * DEG) ** 2 : (0.15 * DEG) ** 2) : 0))),
+    identity(6).map((row, i) => row.map((_, j) => (i === j ? (i < 3 ? (0.8 * DEG) ** 2 : (0.15 * DEG) ** 2) : 0))),
     { starSigma: 3e-5, sunSigma: 4e-3, gyroNoise: 5e-5, biasRandomWalk: 1e-10 },
   );
 
@@ -464,7 +466,7 @@ export function runNavigationDrill(config: NavigationDrillConfig): NavigationDri
   const orbitTruth = state0.slice();
   const ukf = new UnscentedKalmanFilter(
     state0.map((v, i) => v + (i < 3 ? 0.4 : 0.0008) * (i % 2 === 0 ? 1 : -1)),
-    identity(6).map((row, i) => row.map((v, j) => (i === j ? (i < 3 ? 1 : 1e-6) : 0))),
+    identity(6).map((row, i) => row.map((_, j) => (i === j ? (i < 3 ? 1 : 1e-6) : 0))),
   );
   const twoBody = (state: number[]): number[] => {
     const r = state.slice(0, 3);
@@ -495,7 +497,18 @@ export function runNavigationDrill(config: NavigationDrillConfig): NavigationDri
     const wheel = config.faults.reactionWheelSaturation && t >= 30 && t < 60;
     const stuck = config.faults.thrusterStuckOpen && t >= 40 && t < 70;
     const storm = config.faults.solarStorm && t >= 55 && t < 85;
-    const faultActive = blinding ? 'star-tracker-blind' : wheel ? 'wheel-saturation' : stuck ? 'thruster-stuck' : storm ? 'solar-storm' : null;
+    const comms = config.faults.commsBlackout && t >= 65 && t < 80;
+    const faultActive = blinding
+      ? 'star-tracker-blind'
+      : wheel
+        ? 'wheel-saturation'
+        : stuck
+          ? 'thruster-stuck'
+          : comms
+            ? 'comms-blackout'
+            : storm
+              ? 'solar-storm'
+              : null;
     if (faultActive) detected.add(faultActive);
 
     // Truth dynamics: PD control plus injected disturbance torques.
@@ -566,18 +579,26 @@ export function runNavigationDrill(config: NavigationDrillConfig): NavigationDri
     ukf.predict((x) => rk4(x, dt), Q);
     const measuredRange = range + 0.05 * rng.gaussian();
     const measuredRate = rangeRate + 0.001 * rng.gaussian();
-    const orbitUpdate = ukf.update(
-      (x) => {
-        const rel = [x[0] - ground[0], x[1] - ground[1], x[2] - ground[2]];
-        const rr = Math.max(norm(rel), 1e-9);
-        return [rr, dot(rel, x.slice(3, 6)) / rr];
-      },
-      [measuredRange, measuredRate],
-      [
-        [0.05 ** 2, 0],
-        [0, 0.001 ** 2],
-      ],
-    );
+    // A comms blackout drops the DSN downlink: the UKF propagates open-loop.
+    const orbitUpdate: FilterUpdate = comms
+      ? {
+          innovation: [0, 0],
+          sigma3: ukf.lastSigma3.length === 2 ? ukf.lastSigma3 : [0, 0],
+          accepted: false,
+          mahalanobis: 0,
+        }
+      : ukf.update(
+          (x) => {
+            const rel = [x[0] - ground[0], x[1] - ground[1], x[2] - ground[2]];
+            const rr = Math.max(norm(rel), 1e-9);
+            return [rr, dot(rel, x.slice(3, 6)) / rr];
+          },
+          [measuredRange, measuredRate],
+          [
+            [0.05 ** 2, 0],
+            [0, 0.001 ** 2],
+          ],
+        );
 
     // NEES: attitude error in 3D, orbit position error in 3D.
     const attitudeError = quatError(mekf.q, qTruth);

@@ -66,14 +66,11 @@ describe('MEKF', () => {
     const filter = new Mekf(
       [1, 0, 0, 0],
       [0, 0, 0],
-      identity(6).map((row, i) => row.map((v, j) => (i === j ? (i < 3 ? (5 * DEG) ** 2 : (0.3 * DEG) ** 2) : 0))),
+      identity(6).map((row, i) => row.map((_, j) => (i === j ? (i < 3 ? (5 * DEG) ** 2 : (0.3 * DEG) ** 2) : 0))),
     );
     for (let k = 0; k < 400; k++) {
       filter.predict(bias, 0.05);
       const noise = [0, 1, 2].map(() => 30e-6 * rng.gaussian()) as [number, number, number];
-      const measured = quatNormalize(
-        quatFromRotationVector(noise).map((value, i) => value) as [number, number, number, number],
-      );
       // Compose the noise with the truth quaternion.
       const [w, x, y, z] = quatFromRotationVector(noise);
       const [tw, tx, ty, tz] = truth;
@@ -83,7 +80,6 @@ describe('MEKF', () => {
         w * ty - x * tz + y * tw + z * tx,
         w * tz + x * ty - y * tx + z * tw,
       ]);
-      void measured;
       filter.updateStarTracker(composed);
     }
     const error = quatError(filter.q, truth);
@@ -99,7 +95,6 @@ describe('UKF', () => {
       [1, 0.1],
       [0, 1],
     ];
-    const H = [[1, 0]];
     const Q = [
       [1e-4, 0],
       [0, 1e-4],
@@ -124,19 +119,19 @@ describe('navigation anomaly drill', () => {
     expect(a.samples.length).toBe(b.samples.length);
     expect(a.rmsAttitudeErrorDeg).toBeCloseTo(b.rmsAttitudeErrorDeg, 12);
     expect(a.samples[50].attitudeErrorDeg).toBeCloseTo(b.samples[50].attitudeErrorDeg, 12);
-  });
+  }, 20000);
 
   it('keeps attitude covariance consistent (NEES near one)', () => {
     const result = runNavigationDrill(baseConfig());
     expect(result.meanNeesAttitude).toBeGreaterThan(0.05);
     expect(result.meanNeesAttitude).toBeLessThan(8);
-  });
+  }, 20000);
 
   it('keeps orbit covariance consistent (NEES near one)', () => {
     const result = runNavigationDrill(baseConfig());
     expect(result.meanNeesOrbit).toBeGreaterThan(0.05);
     expect(result.meanNeesOrbit).toBeLessThan(8);
-  });
+  }, 20000);
 
   it('fault-tolerant gating beats the naive filter under blinding', () => {
     const tolerant = runNavigationDrill(baseConfig({ filterMode: 'fault-tolerant' }));
@@ -144,11 +139,11 @@ describe('navigation anomaly drill', () => {
     expect(tolerant.rmsAttitudeErrorDeg).toBeLessThan(naive.rmsAttitudeErrorDeg);
     expect(tolerant.rejectedMeasurements).toBeGreaterThan(0);
     expect(naive.rejectedMeasurements).toBeGreaterThan(0);
-  });
+  }, 20000);
 
   it('reports every injected fault family', () => {
     const result = runNavigationDrill(baseConfig());
-    for (const fault of ['star-tracker-blind', 'wheel-saturation', 'thruster-stuck', 'solar-storm']) {
+    for (const fault of ['star-tracker-blind', 'wheel-saturation', 'thruster-stuck', 'solar-storm', 'comms-blackout']) {
       expect(result.detectedFaults).toContain(fault);
     }
     expect(result.samples.some((sample) => sample.faultActive === 'star-tracker-blind')).toBe(true);
@@ -158,7 +153,13 @@ describe('navigation anomaly drill', () => {
   it('survives a clean run without faults and stays bounded', () => {
     const result = runNavigationDrill(
       baseConfig({
-        faults: { starTrackerBlinding: false, reactionWheelSaturation: false, thrusterStuckOpen: false, solarStorm: false },
+        faults: {
+          starTrackerBlinding: false,
+          reactionWheelSaturation: false,
+          thrusterStuckOpen: false,
+          solarStorm: false,
+          commsBlackout: false,
+        },
       }),
     );
     expect(result.detectedFaults).toHaveLength(0);

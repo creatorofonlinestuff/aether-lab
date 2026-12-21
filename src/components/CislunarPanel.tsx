@@ -13,8 +13,11 @@ import { fmt, fmtKm } from '../ui/format';
 import { Badge } from './ui/badge';
 import { Switch } from './ui/switch';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs';
 import { HowPopover } from './viz/HowPopover';
 import { Panel } from './Panel';
+import { NrhoGncPanel } from './NrhoGncPanel';
+import { TelemetryLinkPanel } from './TelemetryLinkPanel';
 
 interface CislunarPanelProps {
   onInsertPatch?: (command: string) => void;
@@ -138,6 +141,13 @@ export function CislunarPanel({ onInsertPatch }: CislunarPanelProps) {
           <span className="panel-meta">CR3BP · {preset.system.name.toUpperCase()}</span>
         </div>
         <div className="panel-body">
+          <Tabs defaultValue="orbit">
+            <TabsList>
+              <TabsTrigger value="orbit">ORBIT</TabsTrigger>
+              <TabsTrigger value="gnc">GNC</TabsTrigger>
+              <TabsTrigger value="telemetry">TELEMETRY</TabsTrigger>
+            </TabsList>
+            <TabsContent value="orbit">
           <div className="preset-list">
             {CISLUNAR_PRESETS.map((entry) => (
               <button
@@ -191,6 +201,14 @@ export function CislunarPanel({ onInsertPatch }: CislunarPanelProps) {
           ) : (
             <div className="empty-note">SHOOTER DID NOT CONVERGE FOR THIS PRESET</div>
           )}
+            </TabsContent>
+            <TabsContent value="gnc">
+              <NrhoGncPanel system={preset.system} preset={preset} orbit={orbit} />
+            </TabsContent>
+            <TabsContent value="telemetry">
+              <TelemetryLinkPanel system={preset.system} orbit={orbit} />
+            </TabsContent>
+          </Tabs>
         </div>
       </section>
 

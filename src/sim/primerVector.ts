@@ -125,7 +125,7 @@ export interface ImpulseGeometry {
 }
 
 function multiply(A: number[][], B: number[][]): number[][] {
-  const out = A.map((row) => B[0].map(() => 0));
+  const out = A.map(() => B[0].map(() => 0));
   for (let i = 0; i < A.length; i++)
     for (let k = 0; k < B.length; k++) {
       const a = A[i][k];
@@ -146,7 +146,7 @@ export function impulseEffectMatrix(x0: number[], mu: number, T: number, times: 
   const phiAt = new Map<number, number[][]>();
   let state = x0.slice(0, 6);
   let from = 0;
-  let phiAcc = Array.from({ length: 6 }, (_, i) => Array.from({ length: 6 }, (_, j) => (i === j ? 1 : 0)));
+  let phiAcc: number[][] = Array.from({ length: 6 }, (_, i) => Array.from({ length: 6 }, (_, j) => (i === j ? 1 : 0)));
   for (const entry of order) {
     if (entry.time > from + 1e-12) {
       const prop = propagateCr3bpStm(state, mu, from, entry.time, {

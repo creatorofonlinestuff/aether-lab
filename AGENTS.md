@@ -24,6 +24,8 @@ designer, `C` cislunar, `X` crisis drills, `V` vault.
 | `POST /api/monte-carlo` | Go (`api/monte-carlo/index.go`) | `{ r[3], v[3], sigmaPosKm, sigmaVelKmS, samples, dt, seed }` -> `{ mean, stdDevKm, semiMajor3SigmaKm, semiMinor3SigmaKm, angleDeg, containedFraction, elapsedMicros }` |
 | `POST /api/py/kalman_orbit` | Python (`api/py/kalman_orbit.py`) | `{ state[6], measurements[{ground[3], rangeKm, rangeRateKmS, dt}], p0Diag? }` -> `{ estimate, covarianceTrace, positionSigmaKm, traceHistory, updates }` |
 | `POST /api/py/gnc_copilot` | Python (`api/py/gnc_copilot.py`) | `{ propellantKg, dryMassKg, ispSeconds, requiredDeltaVMs, thermalMarginC, linkMarginDb, batterySoc, clockSeconds }` -> `{ status, margins, patches[{command, rationale}], summary }` |
+| `POST /api/py/nav_filters` | Python (`api/py/nav_filters.py`) | `{ runs, seed, steps, dt, starSigma, gyroNoise, biasRandomWalk }` -> `{ mekNees, ukfNees, mekfConsistent, ukfConsistent, samples }` (Monte Carlo covariance consistency) |
+| `POST /api/py/primer_optimizer` | Python (`api/py/primer_optimizer.py`) | `{ A: number[][], b: number[] }` -> `{ feasible, u[], cost, dual[], support[], residualNorm }` (exact min-L1 impulse solution) |
 
 Both endpoints are optional at runtime: the client falls back to the
 TypeScript implementation (`src/api/remote.ts` guards with AbortController,
@@ -70,6 +72,11 @@ vercel link --yes
 vercel --prod
 ```
 
+Static fallback when the Vercel quota is exhausted: `.github/workflows/pages.yml`
+builds with `GITHUB_PAGES=true` (Vite base `/<repo>/`) and publishes `dist` to
+GitHub Pages. Cloudflare Pages can use the same build: command `npm run build`,
+output directory `dist`. Verify locally with `npm run build && npm run preview`.
+
 Project name: `aether-lab`. Framework preset: Vite. Output: `dist`.
 Vercel CLI auth is separate from app runtime; no secrets are baked in.
 
@@ -91,3 +98,14 @@ Vercel CLI auth is separate from app runtime; no secrets are baked in.
 - Panels: `ConstellationDesigner`, `CislunarPanel`, `CrisisDrillPanel` mounted from
   `MissionSheets`; `MissionWorld` exposes `loadConstellation`, `injectBreakup` and
   `setKesslerCascade`.
+- Extreme astrodynamics: `src/sim/cr3bp.ts` (DOP853 8th order, 42-state variational
+  STM, monodromy eigen-analysis, STM differential correction, multiple shooting),
+  `src/sim/primerVector.ts` (exact L1 impulses, primer history) and
+  `src/sim/navigationFilter.ts` (MEKF + UKF anomaly drills). Rust mirrors the
+  integrator/STM in `rust-orbital/src/lib.rs`.
+- Low-bandwidth telemetry: `src/lib/telemetry/ephemerisCodec.ts` (Go parity in
+  `internal/telemetry/ephemeris.go`, shared golden fixture under
+  `internal/telemetry/testdata/`), `src/sim/csrConstellation.ts`,
+  `src/lib/telemetry/pcg64.ts` and `src/lib/telemetry/flightRecorder.ts`.
+- Console panels: `NrhoGncPanel`, `TelemetryLinkPanel` (inside `CislunarPanel`
+  tabs) and `AnomalyRecoveryConsole` (inside the drills sheet).

@@ -404,7 +404,7 @@ export function invertMatrix(M: number[][]): number[][] | null {
 }
 
 function matMul(A: number[][], B: number[][]): number[][] {
-  const out = A.map((row) => B[0].map(() => 0));
+  const out = A.map(() => B[0].map(() => 0));
   for (let i = 0; i < A.length; i++)
     for (let k = 0; k < B.length; k++) {
       const a = A[i][k];
@@ -588,8 +588,8 @@ export function canonicalSymplecticDefect(M: number[][]): number {
     }),
   );
   // T = [[I, 0], [C, I]] is invertible with T^-1 = [[I, 0], [-C, I]].
-  const inverse = T.map((row, i) =>
-    row.map((_, j) => {
+  const inverse = T.map((_row, i) =>
+    T[i].map((_, j) => {
       if (i < 3) return i === j ? 1 : 0;
       const k = i - 3;
       if (j < 3) return -C[k][j];

@@ -26,6 +26,7 @@ import { DockingHud } from './DockingHud';
 import { ConstellationDesigner } from './ConstellationDesigner';
 import { CislunarPanel } from './CislunarPanel';
 import { CrisisDrillPanel } from './CrisisDrillPanel';
+import { AnomalyRecoveryConsole } from './AnomalyRecoveryConsole';
 import type { DirectorSheetId } from './FlightDirectorConsole';
 import type { LinkFrameReport } from '../crypto/link';
 
@@ -328,6 +329,7 @@ export function MissionSheets({
         width="wide"
       >
         <CrisisDrillPanel />
+        <AnomalyRecoveryConsole />
       </DirectorSheet>
 
       <DirectorSheet
