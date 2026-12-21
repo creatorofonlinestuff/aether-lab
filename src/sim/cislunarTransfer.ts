@@ -8,7 +8,9 @@
  */
 
 import { solveLambertMultiRev, type LambertBranch } from './multiRevLambert';
-import { cr3bpRhs, integrateDop853, propagateCr3bpStm, solveLinearSystem } from './cr3bp';
+import { cr3bpRhs, propagateCr3bpStm } from './cr3bp';
+import { integrateDop853 } from './dop853';
+import { solveLinearSystem } from './linalg';
 import type { Vec3 } from './vec';
 
 export interface TransferSystem {

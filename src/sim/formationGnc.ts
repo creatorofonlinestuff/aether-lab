@@ -11,7 +11,8 @@
  * derivatives with respect to true anomaly theta.
  */
 
-import { integrateDop853, solveLinearSystem } from './cr3bp';
+import { integrateDop853 } from './dop853';
+import { solveLinearSystem } from './linalg';
 
 export interface FormationReference {
   mu: number; // km^3/s^2

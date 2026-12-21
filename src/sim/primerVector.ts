@@ -8,7 +8,9 @@
  * every axis, with equality on every axis that carries an active impulse.
  */
 
-import { cr3bpJacobian, cr3bpRhs, integrateDop853, invertMatrix, propagateCr3bpStm } from './cr3bp';
+import { cr3bpJacobian, cr3bpRhs, propagateCr3bpStm } from './cr3bp';
+import { integrateDop853 } from './dop853';
+import { invertMatrix } from './linalg';
 
 export interface L1Solution {
   u: number[];

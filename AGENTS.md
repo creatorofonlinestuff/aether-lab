@@ -10,6 +10,24 @@ laser-mesh simulator. It is a Vite + React + TypeScript SPA with Three.js
 rendering, plus Go and Python Vercel serverless functions and a Rust/Wasm
 physics kernel.
 
+## Module blueprints
+
+`docs/modules/` is the deep engineering reference; this file is the short index.
+Read the matching blueprint before changing a subsystem:
+
+| Blueprint | Scope |
+| --- | --- |
+| `docs/modules/README.md` | Index, layering rule, 1e-9 parity policy, verification commands |
+| `01-cr3bp-stm-and-nrho-manifolds.md` | DOP853, 42-state variational STM, Jacobi conservation, halo shooting, manifolds, multiple shooting |
+| `02-mekf-ukf-anomaly-navigation.md` | Multiplicative EKF, sigma-point UKF, innovation gating, NEES, fault drills |
+| `03-formation-gnc-lambert-and-sep.md` | Tschauner-Hempel STM, DARE/LQR, keep-out, multi-rev Lambert, SEP primer vector |
+| `04-convex-lunar-landing-guidance.md` | LCvx powered descent, projected ADMM + SOC projection, TOF bisection, dispersion ellipses |
+| `05-elias-fano-ephemeris-and-isl-graph.md` | Delta-ZigZag + Elias-Fano codec, CSR ISL graph, GDOP/PDOP, link budget, PCG64/Merkle |
+| `06-mission-control-ui-and-mobile-rail.md` | Cislunar Lab tabs, Director sheets, 34 px mobile rail, WebGL lifecycle invariants |
+
+`npm run check:graph` enforces the zero-circular-dependency layering rule over
+`src/` (152 files, 448 local edges at this milestone).
+
 ## Routes and API contracts
 
 Frontend routes: single page (`/`), five mission presets rendered client-side.
@@ -45,6 +63,7 @@ No variables are required. See `.env.example` for optional overrides
 ```powershell
 npm install
 npm run dev            # Vite dev server
+npm run check:graph    # zero-cycle + layering gate over src/
 npx tsc --noEmit       # TypeScript typecheck (tsc -b in build)
 npx vitest run         # TypeScript simulation + DSL + routing tests
 npm run build          # production bundle
@@ -90,6 +109,10 @@ Vercel CLI auth is separate from app runtime; no secrets are baked in.
 
 - Units: km, seconds, km/s; angles radians internally, degrees in UI.
 - Physics must stay deterministic and testable without a browser.
+- Numerics are leaves: `src/sim/dop853.ts` (adaptive DOP853) and
+  `src/sim/linalg.ts` (dense linear algebra) import no dynamics; `cr3bp.ts`
+  re-exports their public surface for compatibility. Solvers import the leaf
+  directly instead of reaching through the CR3BP hub.
 - Rust/Wasm is optional at runtime; TypeScript is the always-available fallback.
 - Keep heavy loops out of React render; UI snapshots at ~7 Hz from `MissionWorld`.
 - New next-tier modules: `src/sim/constellationDesigner.ts` (Walker shell, coverage,
