@@ -54,19 +54,30 @@ export interface SepResult {
 
 const G0 = 9.80665e-3; // km/s^2
 
-interface SepState {
+export interface SepState {
   r: number;
   vr: number;
   vt: number;
   mass: number;
 }
 
-function propagateSep(
+export interface SepPropagation {
+  samples: SepSample[];
+  final: SepState;
+  deltaV: number;
+}
+
+/**
+ * Deterministic fixed-arc SEP propagation. Exported as the cross-language
+ * parity surface: the optimiser path is not bitwise reproducible, the RK4
+ * propagation of a fixed arc set is.
+ */
+export function propagateSep(
   config: SepConfig,
   arcs: SepArc[],
   durationS: number,
   dt: number,
-): { samples: SepSample[]; final: SepState; deltaV: number } {
+): SepPropagation {
   const acceleration = config.thrustN / 1000 / config.massKg; // km/s^2 at full thrust, initial mass
   const massFlow = (config.thrustN / 1000) / (config.ispS * G0); // kg/s
   const dryMass = config.massKg * 0.5;

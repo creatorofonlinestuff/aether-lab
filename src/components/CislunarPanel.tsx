@@ -20,6 +20,7 @@ import { NrhoGncPanel } from './NrhoGncPanel';
 import { TelemetryLinkPanel } from './TelemetryLinkPanel';
 import { FormationGncPanel } from './FormationGncPanel';
 import { TransferPlannerPanel } from './TransferPlannerPanel';
+import { LandingSepPanel } from './LandingSepPanel';
 
 interface CislunarPanelProps {
   onInsertPatch?: (command: string) => void;
@@ -150,6 +151,7 @@ export function CislunarPanel({ onInsertPatch }: CislunarPanelProps) {
               <TabsTrigger value="formation">FORMATION</TabsTrigger>
               <TabsTrigger value="transfer">TRANSFER</TabsTrigger>
               <TabsTrigger value="telemetry">TELEMETRY</TabsTrigger>
+              <TabsTrigger value="landing">LANDING / SEP</TabsTrigger>
             </TabsList>
             <TabsContent value="orbit">
           <div className="preset-list">
@@ -217,6 +219,9 @@ export function CislunarPanel({ onInsertPatch }: CislunarPanelProps) {
             </TabsContent>
             <TabsContent value="telemetry">
               <TelemetryLinkPanel system={preset.system} orbit={orbit} />
+            </TabsContent>
+            <TabsContent value="landing">
+              <LandingSepPanel />
             </TabsContent>
           </Tabs>
         </div>

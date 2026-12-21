@@ -1930,6 +1930,781 @@ pub fn cr3bp_target_velocity(mu: f64, departure: [f64; 3], velocity0: [f64; 3], 
     None
 }
 
+// ===========================================================================
+// Multi-revolution Lambert, deterministic SEP propagation and lunar landing
+// ===========================================================================
+
+/// Stumpff C, S and their z-derivatives.
+pub fn stumpff_with_derivative(z: f64) -> (f64, f64, f64, f64) {
+    if z > 1e-8 {
+        let s = z.sqrt();
+        let c = (1.0 - s.cos()) / (s * s);
+        let sfun = (s - s.sin()) / (s * s * s);
+        let dcds = (s * s.sin() - 2.0 * (1.0 - s.cos())) / (s * s * s);
+        let dsds = (s * (1.0 - s.cos()) - 3.0 * (s - s.sin())) / (s * s * s * s);
+        (c, sfun, dcds / (2.0 * s), dsds / (2.0 * s))
+    } else if z < -1e-8 {
+        let s = (-z).sqrt();
+        let c = (s.cosh() - 1.0) / (s * s);
+        let sfun = (s.sinh() - s) / (s * s * s);
+        let dcds = (s * s.sinh() - 2.0 * (s.cosh() - 1.0)) / (s * s * s);
+        let dsds = (s * (s.cosh() - 1.0) - 3.0 * (s.sinh() - s)) / (s * s * s * s);
+        (c, sfun, -dcds / (2.0 * s), -dsds / (2.0 * s))
+    } else {
+        let c = 0.5 - z / 24.0 + (z * z) / 720.0 - (z * z * z) / 40320.0;
+        let sfun = 1.0 / 6.0 - z / 120.0 + (z * z) / 5040.0 - (z * z * z) / 362880.0;
+        (
+            c,
+            sfun,
+            -1.0 / 24.0 + z / 360.0 - (z * z) / 13440.0,
+            -1.0 / 120.0 + z / 2520.0 - (z * z) / 120960.0,
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct MultiRevGeometry {
+    pub r1: f64,
+    pub r2: f64,
+    pub a: f64,
+    pub sqrt_mu: f64,
+    pub transfer_angle: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct TofEvaluation {
+    pub y: f64,
+    pub value: f64,
+    pub derivative: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct MultiRevSolution {
+    pub v1: [f64; 3],
+    pub v2: [f64; 3],
+    pub z: f64,
+    pub tof_derivative: f64,
+    pub transfer_angle: f64,
+}
+
+pub fn multi_rev_geometry(r1_vec: [f64; 3], r2_vec: [f64; 3], mu: f64, prograde: bool) -> Option<MultiRevGeometry> {
+    let r1 = norm3(r1_vec);
+    let r2 = norm3(r2_vec);
+    if r1 < 1e-9 || r2 < 1e-9 || mu <= 0.0 {
+        return None;
+    }
+    let cos_theta = (dot3(r1_vec, r2_vec) / (r1 * r2)).clamp(-1.0, 1.0);
+    let mut transfer_angle = cos_theta.acos();
+    let cross_z = r1_vec[0] * r2_vec[1] - r1_vec[1] * r2_vec[0];
+    let short_way = if prograde { cross_z >= 0.0 } else { cross_z < 0.0 };
+    if !short_way {
+        transfer_angle = 2.0 * std::f64::consts::PI - transfer_angle;
+    }
+    if (transfer_angle - std::f64::consts::PI).abs() < 1e-8 {
+        return None;
+    }
+    let a = transfer_angle.sin() * ((r1 * r2) / (1.0 - cos_theta)).sqrt();
+    Some(MultiRevGeometry { r1, r2, a, sqrt_mu: mu.sqrt(), transfer_angle })
+}
+
+pub fn tof_function(z: f64, geometry: &MultiRevGeometry) -> Option<TofEvaluation> {
+    let (c, s, dc, ds) = stumpff_with_derivative(z);
+    if !(c > 1e-14) {
+        return None;
+    }
+    let sqrt_c = c.sqrt();
+    let q = (z * s - 1.0) / sqrt_c;
+    let y = geometry.r1 + geometry.r2 + geometry.a * q;
+    if !(y > 0.0) {
+        return None;
+    }
+    let big_y = y / c;
+    let value = big_y.powf(1.5) * s + geometry.a * y.sqrt();
+    let dq = (s + z * ds - ((z * s - 1.0) * dc) / (2.0 * c)) / sqrt_c;
+    let y_prime = geometry.a * dq;
+    let big_y_prime = y_prime / c - (y * dc) / (c * c);
+    let derivative = 1.5 * big_y.sqrt() * big_y_prime * s + big_y.powf(1.5) * ds + (geometry.a * y_prime) / (2.0 * y.sqrt());
+    Some(TofEvaluation { y, value, derivative })
+}
+
+/// One revolution/branch solution of the universal Lambert problem.
+#[allow(clippy::too_many_arguments)]
+pub fn solve_lambert_multi_rev(
+    r1_vec: [f64; 3],
+    r2_vec: [f64; 3],
+    tof: f64,
+    mu: f64,
+    revolutions: usize,
+    branch_left: bool,
+    prograde: bool,
+    max_iterations: usize,
+    tolerance: f64,
+) -> Option<MultiRevSolution> {
+    let geometry = multi_rev_geometry(r1_vec, r2_vec, mu, prograde)?;
+    if tof <= 0.0 {
+        return None;
+    }
+    let target = geometry.sqrt_mu * tof;
+    let lower = if revolutions == 0 {
+        -4.0 * std::f64::consts::PI * std::f64::consts::PI
+    } else {
+        (2.0 * std::f64::consts::PI * revolutions as f64).powi(2)
+    };
+    let upper = (2.0 * std::f64::consts::PI * (revolutions + 1) as f64).powi(2);
+    let epsilon = 1e-9 * (upper - lower).max(1.0);
+
+    let samples = 96usize;
+    let mut z_star = lower + epsilon;
+    let mut min_value = f64::INFINITY;
+    let mut grid: Vec<(f64, f64)> = Vec::new();
+    for k in 0..=samples {
+        let z = lower + epsilon + ((upper - lower - 2.0 * epsilon) * k as f64) / samples as f64;
+        if let Some(evaluation) = tof_function(z, &geometry) {
+            grid.push((z, evaluation.value));
+            if evaluation.value < min_value {
+                min_value = evaluation.value;
+                z_star = z;
+            }
+        }
+    }
+    if revolutions > 0 && target < min_value {
+        return None;
+    }
+    let candidates: Vec<(f64, f64)> = grid
+        .iter()
+        .copied()
+        .filter(|(z, _)| {
+            if revolutions == 0 {
+                true
+            } else if branch_left {
+                *z <= z_star
+            } else {
+                *z >= z_star
+            }
+        })
+        .collect();
+    let bracket = if revolutions == 0 {
+        grid.last().filter(|(_, value)| *value > target).map(|_| (lower + epsilon, upper - epsilon))
+    } else {
+        candidates.windows(2).find_map(|pair| {
+            let (a, b) = (pair[0], pair[1]);
+            if (a.1 - target) * (b.1 - target) <= 0.0 {
+                Some((a.0, b.0))
+            } else {
+                None
+            }
+        })
+    };
+    let (mut lo, mut hi) = bracket?;
+    let mut flo = tof_function(lo, &geometry).map(|e| e.value).unwrap_or(f64::NAN) - target;
+    let mut z = 0.5 * (lo + hi);
+    for _ in 0..max_iterations {
+        let Some(evaluation) = tof_function(z, &geometry) else {
+            z = 0.5 * (lo + hi);
+            continue;
+        };
+        let residual = evaluation.value - target;
+        if residual.abs() < tolerance * target.max(1.0) {
+            break;
+        }
+        let mut next = z - residual / if evaluation.derivative.abs() > 1e-14 { evaluation.derivative } else { 1e-14 };
+        if !next.is_finite() || next <= lo || next >= hi {
+            next = 0.5 * (lo + hi);
+        }
+        if (residual > 0.0) == (flo > 0.0) {
+            lo = z;
+            flo = residual;
+        } else {
+            hi = z;
+        }
+        z = next;
+    }
+    let final_evaluation = tof_function(z, &geometry)?;
+    if (final_evaluation.value - target).abs() > 1e-6 * target.max(1.0) {
+        return None;
+    }
+    let y = final_evaluation.y;
+    let f = 1.0 - y / geometry.r1;
+    let g = geometry.a * (y / mu).sqrt();
+    let gdot = 1.0 - y / geometry.r2;
+    if g.abs() < 1e-14 {
+        return None;
+    }
+    let v1 = [
+        (r2_vec[0] - f * r1_vec[0]) / g,
+        (r2_vec[1] - f * r1_vec[1]) / g,
+        (r2_vec[2] - f * r1_vec[2]) / g,
+    ];
+    let v2 = [
+        (gdot * r2_vec[0] - r1_vec[0]) / g,
+        (gdot * r2_vec[1] - r1_vec[1]) / g,
+        (gdot * r2_vec[2] - r1_vec[2]) / g,
+    ];
+    Some(MultiRevSolution { v1, v2, z, tof_derivative: final_evaluation.derivative, transfer_angle: geometry.transfer_angle })
+}
+
+#[derive(Clone, Copy)]
+pub struct SepConfig {
+    pub mu: f64,
+    pub r0_km: f64,
+    pub rf_km: f64,
+    pub thrust_n: f64,
+    pub mass_kg: f64,
+    pub isp_s: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct SepArc {
+    pub throttle: f64,
+    pub angle_rad: f64,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct SepState {
+    pub r: f64,
+    pub vr: f64,
+    pub vt: f64,
+    pub mass: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct SepPropagation {
+    pub final_state: SepState,
+    pub delta_v: f64,
+}
+
+/// Deterministic fixed-arc RK4 propagation, mirroring src/sim/lowThrustSep.ts.
+pub fn propagate_sep(config: SepConfig, arcs: &[SepArc], duration_s: f64, dt: f64) -> SepPropagation {
+    const SEP_G0: f64 = 9.80665e-3;
+    if arcs.is_empty() {
+        return SepPropagation { final_state: SepState { r: config.r0_km, vr: 0.0, vt: (config.mu / config.r0_km).sqrt(), mass: config.mass_kg }, delta_v: 0.0 };
+    }
+    let acceleration = config.thrust_n / 1000.0 / config.mass_kg;
+    let mass_flow = (config.thrust_n / 1000.0) / (config.isp_s * SEP_G0);
+    let dry_mass = config.mass_kg * 0.5;
+    let mut state = SepState { r: config.r0_km, vr: 0.0, vt: (config.mu / config.r0_km).sqrt(), mass: config.mass_kg };
+    let steps = ((duration_s / dt).round() as usize).max(1);
+    let arc_length = steps as f64 / arcs.len() as f64;
+    let mut delta_v = 0.0;
+    let derivatives = |s: SepState, throttle: f64, angle: f64| -> SepState {
+        let thrust = acceleration * throttle * (config.mass_kg / s.mass.max(1.0));
+        SepState {
+            r: s.vr,
+            vr: (s.vt * s.vt) / s.r - config.mu / (s.r * s.r) + thrust * angle.sin(),
+            vt: -(s.vr * s.vt) / s.r + thrust * angle.cos(),
+            mass: -mass_flow * throttle,
+        }
+    };
+    for step in 0..steps {
+        let arc = arcs[((step as f64 / arc_length).floor() as usize).min(arcs.len() - 1)];
+        let throttle = if state.mass > dry_mass { arc.throttle.clamp(0.0, 1.0) } else { 0.0 };
+        let angle = arc.angle_rad;
+        let k1 = derivatives(state, throttle, angle);
+        let s2 = SepState { r: state.r + dt / 2.0 * k1.r, vr: state.vr + dt / 2.0 * k1.vr, vt: state.vt + dt / 2.0 * k1.vt, mass: state.mass + dt / 2.0 * k1.mass };
+        let k2 = derivatives(s2, throttle, angle);
+        let s3 = SepState { r: state.r + dt / 2.0 * k2.r, vr: state.vr + dt / 2.0 * k2.vr, vt: state.vt + dt / 2.0 * k2.vt, mass: state.mass + dt / 2.0 * k2.mass };
+        let k3 = derivatives(s3, throttle, angle);
+        let s4 = SepState { r: state.r + dt * k3.r, vr: state.vr + dt * k3.vr, vt: state.vt + dt * k3.vt, mass: state.mass + dt * k3.mass };
+        let k4 = derivatives(s4, throttle, angle);
+        let previous_mass = state.mass;
+        state = SepState {
+            r: state.r + dt / 6.0 * (k1.r + 2.0 * k2.r + 2.0 * k3.r + k4.r),
+            vr: state.vr + dt / 6.0 * (k1.vr + 2.0 * k2.vr + 2.0 * k3.vr + k4.vr),
+            vt: state.vt + dt / 6.0 * (k1.vt + 2.0 * k2.vt + 2.0 * k3.vt + k4.vt),
+            mass: dry_mass.max(state.mass + dt / 6.0 * (k1.mass + 2.0 * k2.mass + 2.0 * k3.mass + k4.mass)),
+        };
+        delta_v += config.isp_s * SEP_G0 * (previous_mass / state.mass.max(1e-9)).ln();
+    }
+    SepPropagation { final_state: state, delta_v }
+}
+
+// --------------------------- lunar landing -------------------------------
+
+const LANDING_POSITION_SCALE: f64 = 1000.0;
+const LANDING_VELOCITY_SCALE: f64 = 100.0;
+const LANDING_G0: f64 = 9.80665;
+
+#[derive(Clone, Copy)]
+pub struct LunarLandingConfig {
+    pub position_m: [f64; 3],
+    pub velocity_ms: [f64; 3],
+    pub mass_kg: f64,
+    pub dry_mass_kg: f64,
+    pub thrust_max_n: f64,
+    pub thrust_min_n: f64,
+    pub isp_s: f64,
+    pub gravity_ms2: f64,
+    pub glideslope_from_vertical_deg: f64,
+    pub tilt_deg: f64,
+    pub nodes: usize,
+    pub admm_iterations: usize,
+    pub rho_control: f64,
+    pub rho_position: f64,
+}
+
+impl Default for LunarLandingConfig {
+    fn default() -> Self {
+        Self {
+            position_m: [0.0; 3],
+            velocity_ms: [0.0; 3],
+            mass_kg: 1500.0,
+            dry_mass_kg: 700.0,
+            thrust_max_n: 16000.0,
+            thrust_min_n: 1000.0,
+            isp_s: 311.0,
+            gravity_ms2: 1.625,
+            glideslope_from_vertical_deg: 75.0,
+            tilt_deg: 35.0,
+            nodes: 40,
+            admm_iterations: 400,
+            rho_control: 1.0,
+            rho_position: 1.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct LunarLayout {
+    pub nodes: usize,
+    pub dt: f64,
+    pub alpha: f64,
+    pub columns: usize,
+    pub rows: usize,
+}
+
+pub fn lunar_layout(config: &LunarLandingConfig, time_of_flight_s: f64) -> LunarLayout {
+    LunarLayout {
+        nodes: config.nodes,
+        dt: time_of_flight_s / config.nodes as f64,
+        alpha: 1.0 / (config.isp_s * LANDING_G0),
+        columns: 4 * config.nodes,
+        rows: 7 * (config.nodes + 1),
+    }
+}
+
+/// State [r(3), v(3), z] at every node for U = [u(3N), Gamma(N)].
+pub fn rollout_landing(u: &[f64], config: &LunarLandingConfig, layout: &LunarLayout) -> Vec<f64> {
+    let nodes = layout.nodes;
+    let dt = layout.dt;
+    let gravity = -config.gravity_ms2;
+    let mut x = vec![0.0; layout.rows];
+    let (mut rx, mut ry, mut rz) = (config.position_m[0], config.position_m[1], config.position_m[2]);
+    let (mut vx, mut vy, mut vz) = (config.velocity_ms[0], config.velocity_ms[1], config.velocity_ms[2]);
+    let mut z = config.mass_kg.ln();
+    x[0] = rx; x[1] = ry; x[2] = rz; x[3] = vx; x[4] = vy; x[5] = vz; x[6] = z;
+    for k in 0..nodes {
+        let ux = u[3 * k];
+        let uy = u[3 * k + 1];
+        let uz = u[3 * k + 2];
+        let gamma = u[3 * nodes + k];
+        let ax = ux;
+        let ay = uy;
+        let az = uz + gravity;
+        rx += vx * dt + 0.5 * ax * dt * dt;
+        ry += vy * dt + 0.5 * ay * dt * dt;
+        rz += vz * dt + 0.5 * az * dt * dt;
+        vx += ax * dt;
+        vy += ay * dt;
+        vz += az * dt;
+        z -= layout.alpha * gamma * dt;
+        let o = 7 * (k + 1);
+        x[o] = rx; x[o + 1] = ry; x[o + 2] = rz;
+        x[o + 3] = vx; x[o + 4] = vy; x[o + 5] = vz;
+        x[o + 6] = z;
+    }
+    x
+}
+
+fn dense_cholesky(a: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
+    let n = a.len();
+    let mut l = vec![vec![0.0; n]; n];
+    for i in 0..n {
+        for j in 0..=i {
+            let mut sum = a[i][j];
+            for k in 0..j {
+                sum -= l[i][k] * l[j][k];
+            }
+            if i == j {
+                if sum <= 1e-14 {
+                    return None;
+                }
+                l[i][i] = sum.sqrt();
+            } else {
+                l[i][j] = sum / l[j][j];
+            }
+        }
+    }
+    Some(l)
+}
+
+fn dense_cholesky_solve(l: &[Vec<f64>], b: &[f64]) -> Vec<f64> {
+    let n = b.len();
+    let mut y = vec![0.0; n];
+    for i in 0..n {
+        let mut sum = b[i];
+        for k in 0..i {
+            sum -= l[i][k] * y[k];
+        }
+        y[i] = sum / l[i][i];
+    }
+    let mut x = vec![0.0; n];
+    for i in (0..n).rev() {
+        let mut sum = y[i];
+        for k in (i + 1)..n {
+            sum -= l[k][i] * x[k];
+        }
+        x[i] = sum / l[i][i];
+    }
+    x
+}
+
+fn dense_solve(a: &[Vec<f64>], b: &[f64]) -> Option<Vec<f64>> {
+    let n = b.len();
+    let mut m: Vec<Vec<f64>> = a.iter().enumerate().map(|(i, row)| {
+        let mut r = row.clone();
+        r.push(b[i]);
+        r
+    }).collect();
+    for col in 0..n {
+        let mut pivot = col;
+        for row in (col + 1)..n {
+            if m[row][col].abs() > m[pivot][col].abs() {
+                pivot = row;
+            }
+        }
+        if m[pivot][col].abs() < 1e-18 {
+            return None;
+        }
+        m.swap(col, pivot);
+        let p = m[col][col];
+        for j in col..=n {
+            m[col][j] /= p;
+        }
+        for row in 0..n {
+            if row == col {
+                continue;
+            }
+            let factor = m[row][col];
+            if factor == 0.0 {
+                continue;
+            }
+            for j in col..=n {
+                m[row][j] -= factor * m[col][j];
+            }
+        }
+    }
+    Some((0..n).map(|i| m[i][n]).collect())
+}
+
+/// Euclidean projection onto { ||r_xy|| <= r_z tan(theta), r_z >= 0 }.
+pub fn project_glideslope(r: [f64; 3], tan_theta: f64) -> [f64; 3] {
+    let slope = tan_theta.max(1e-9);
+    let xy = (r[0] * r[0] + r[1] * r[1]).sqrt();
+    let y = r[2] * slope;
+    if xy <= y && y >= 0.0 {
+        return r;
+    }
+    if y <= -xy {
+        return [0.0, 0.0, 0.0];
+    }
+    let t = 0.5 * (xy + y);
+    let scale = t / xy.max(1e-12);
+    [r[0] * scale, r[1] * scale, t / slope]
+}
+
+/// Exact projection onto the spherical cap { ||u|| <= gamma, u_z >= gamma cos(theta) }.
+pub fn project_thrust_cap(u: [f64; 3], gamma: f64, cos_tilt: f64) -> [f64; 3] {
+    let g = gamma.max(0.0);
+    let c = cos_tilt.clamp(-1.0, 1.0);
+    let n = norm3(u);
+    if n <= g && u[2] >= c * g {
+        return u;
+    }
+    let xy = (u[0] * u[0] + u[1] * u[1]).sqrt();
+    let radius = g * (1.0 - c * c).max(0.0).sqrt();
+    let circle = || {
+        let s = radius / xy.max(1e-12);
+        [u[0] * s, u[1] * s, c * g]
+    };
+    if u[2] < c * g {
+        return if xy <= radius { [u[0], u[1], c * g] } else { circle() };
+    }
+    let s = g / n.max(1e-12);
+    let scaled = [u[0] * s, u[1] * s, u[2] * s];
+    if scaled[2] >= c * g { scaled } else { circle() }
+}
+
+pub fn project_thrust_set(u: [f64; 3], gamma: f64, z: f64, config: &LunarLandingConfig) -> ([f64; 3], f64) {
+    let mass = z.max(config.dry_mass_kg.max(1e-6).ln()).exp();
+    let g_min = config.thrust_min_n / mass;
+    let g_max = config.thrust_max_n / mass;
+    let g = gamma.clamp(g_min, g_max);
+    let cos_tilt = (config.tilt_deg * std::f64::consts::PI / 180.0).cos();
+    (project_thrust_cap(u, g, cos_tilt), g)
+}
+
+#[derive(Clone)]
+pub struct LunarFixedTime {
+    pub u: Vec<f64>,
+    pub x: Vec<f64>,
+    pub propellant_kg: f64,
+    pub terminal_position_error_m: f64,
+    pub terminal_velocity_ms: f64,
+    pub max_cone_violation: f64,
+    pub max_glideslope_violation_m: f64,
+}
+
+struct LunarAffine {
+    r: Vec<Vec<f64>>,
+    d_r: Vec<f64>,
+    e: Vec<Vec<f64>>,
+    b_terminal: Vec<f64>,
+    c: Vec<f64>,
+}
+
+fn build_lunar_affine(config: &LunarLandingConfig, layout: &LunarLayout) -> LunarAffine {
+    let nodes = layout.nodes;
+    let columns = layout.columns;
+    let rows = layout.rows;
+    let zero = vec![0.0; columns];
+    let d = rollout_landing(&zero, config, layout);
+    let mut phi = vec![vec![0.0; columns]; rows];
+    for j in 0..columns {
+        let mut basis = vec![0.0; columns];
+        basis[j] = 1.0;
+        let x = rollout_landing(&basis, config, layout);
+        for i in 0..rows {
+            phi[i][j] = x[i] - d[i];
+        }
+    }
+    let mut r = vec![vec![0.0; columns]; 3 * nodes];
+    let mut d_r = vec![0.0; 3 * nodes];
+    for k in 0..nodes {
+        for a in 0..3 {
+            d_r[3 * k + a] = d[7 * k + a] / LANDING_POSITION_SCALE;
+            for j in 0..columns {
+                r[3 * k + a][j] = phi[7 * k + a][j] / LANDING_POSITION_SCALE;
+            }
+        }
+    }
+    let mut e = vec![vec![0.0; columns]; 6];
+    let mut b_terminal = vec![0.0; 6];
+    for i in 0..6 {
+        let scale = if i < 3 { LANDING_POSITION_SCALE } else { LANDING_VELOCITY_SCALE };
+        for j in 0..columns {
+            e[i][j] = phi[7 * nodes + i][j] / scale;
+        }
+        b_terminal[i] = -d[7 * nodes + i] / scale;
+    }
+    let mut c = vec![0.0; columns];
+    for k in 0..nodes {
+        c[3 * nodes + k] = layout.dt;
+    }
+    LunarAffine { r, d_r, e, b_terminal, c }
+}
+
+/// Fixed-time LCvx ADMM core (no bisection or polish), for parity and reuse.
+pub fn solve_lunar_landing_fixed_time(config: &LunarLandingConfig, time_of_flight_s: f64) -> LunarFixedTime {
+    let layout = lunar_layout(config, time_of_flight_s);
+    let affine = build_lunar_affine(config, &layout);
+    let nodes = layout.nodes;
+    let columns = layout.columns;
+    let rho_control = config.rho_control;
+    let rho_position = config.rho_position;
+
+    let mut h = vec![vec![0.0; columns]; columns];
+    for i in 0..columns {
+        h[i][i] = rho_control;
+    }
+    for k in 0..nodes {
+        for a in 0..3 {
+            let row = &affine.r[3 * k + a];
+            for i in 0..columns {
+                let value = row[i];
+                if value == 0.0 {
+                    continue;
+                }
+                for j in 0..columns {
+                    h[i][j] += rho_position * value * row[j];
+                }
+            }
+        }
+    }
+    for i in 0..columns {
+        h[i][i] += 1e-9;
+    }
+    let l = dense_cholesky(&h).expect("lunar-landing: KKT matrix is not positive definite");
+    let mut h_inv_e_t = vec![vec![0.0; 6]; columns];
+    for col in 0..6 {
+        let solution = dense_cholesky_solve(&l, &affine.e[col]);
+        for i in 0..columns {
+            h_inv_e_t[i][col] = solution[i];
+        }
+    }
+    let mut s = vec![vec![0.0; 6]; 6];
+    for i in 0..6 {
+        for j in 0..6 {
+            let mut total = 0.0;
+            for k in 0..columns {
+                total += affine.e[i][k] * h_inv_e_t[k][j];
+            }
+            s[i][j] = total;
+        }
+    }
+
+    let mut u = vec![0.0; columns];
+    let gravity = -config.gravity_ms2;
+    let omega = 4.0 / time_of_flight_s;
+    let kp = omega * omega;
+    let kd = 2.0 * omega;
+    let mut seed_r = config.position_m;
+    let mut seed_v = config.velocity_ms;
+    for k in 0..nodes {
+        let mut acc = [0.0; 3];
+        for axis in 0..3 {
+            acc[axis] = -kp * seed_r[axis] - kd * seed_v[axis] - if axis == 2 { gravity } else { 0.0 };
+        }
+        u[3 * k] = acc[0];
+        u[3 * k + 1] = acc[1];
+        u[3 * k + 2] = acc[2];
+        u[3 * nodes + k] = norm3(acc);
+        let dt = layout.dt;
+        seed_r = [
+            seed_r[0] + seed_v[0] * dt + 0.5 * acc[0] * dt * dt,
+            seed_r[1] + seed_v[1] * dt + 0.5 * acc[1] * dt * dt,
+            seed_r[2] + seed_v[2] * dt + 0.5 * (acc[2] + gravity) * dt * dt,
+        ];
+        seed_v = [
+            seed_v[0] + acc[0] * dt,
+            seed_v[1] + acc[1] * dt,
+            seed_v[2] + (acc[2] + gravity) * dt,
+        ];
+    }
+
+    let mut w = u.clone();
+    let mut x = rollout_landing(&u, config, &layout);
+    let mut r_copy = vec![0.0; 3 * nodes];
+    for k in 0..nodes {
+        for a in 0..3 {
+            let mut total = affine.d_r[3 * k + a];
+            for j in 0..columns {
+                total += affine.r[3 * k + a][j] * u[j];
+            }
+            r_copy[3 * k + a] = total;
+        }
+    }
+    let mut lambda_c = vec![0.0; columns];
+    for k in 0..nodes {
+        lambda_c[3 * nodes + k] = -layout.dt / rho_control;
+    }
+    let mut lambda_r = vec![0.0; 3 * nodes];
+    let tan_theta = (config.glideslope_from_vertical_deg * std::f64::consts::PI / 180.0).tan();
+
+    for _ in 0..config.admm_iterations {
+        let mut rhs = vec![0.0; columns];
+        for j in 0..columns {
+            rhs[j] = -affine.c[j] + rho_control * (w[j] - lambda_c[j]);
+        }
+        let mut target = vec![0.0; 3 * nodes];
+        for i in 0..3 * nodes {
+            target[i] = r_copy[i] - affine.d_r[i] - lambda_r[i];
+        }
+        let mut r_t = vec![0.0; columns];
+        for k in 0..nodes {
+            for a in 0..3 {
+                let value = target[3 * k + a];
+                if value == 0.0 {
+                    continue;
+                }
+                let row = &affine.r[3 * k + a];
+                for j in 0..columns {
+                    r_t[j] += row[j] * value;
+                }
+            }
+        }
+        for j in 0..columns {
+            rhs[j] += rho_position * r_t[j];
+        }
+
+        let u0 = dense_cholesky_solve(&l, &rhs);
+        let eta: Vec<f64> = (0..6)
+            .map(|i| (0..columns).map(|j| affine.e[i][j] * u0[j]).sum())
+            .collect();
+        let nu = dense_solve(&s, &(0..6).map(|i| eta[i] - affine.b_terminal[i]).collect::<Vec<_>>());
+        let Some(nu) = nu else { break };
+        let next_u: Vec<f64> = (0..columns)
+            .map(|j| u0[j] - (0..6).map(|i| h_inv_e_t[j][i] * nu[i]).sum::<f64>())
+            .collect();
+
+        let next_x = rollout_landing(&next_u, config, &layout);
+        w = vec![0.0; columns];
+        for k in 0..nodes {
+            let (projected_u, projected_gamma) = project_thrust_set(
+                [next_u[3 * k], next_u[3 * k + 1], next_u[3 * k + 2]],
+                next_u[3 * nodes + k],
+                next_x[7 * k + 6],
+                config,
+            );
+            w[3 * k] = projected_u[0];
+            w[3 * k + 1] = projected_u[1];
+            w[3 * k + 2] = projected_u[2];
+            w[3 * nodes + k] = projected_gamma;
+        }
+        let mut ru = vec![0.0; 3 * nodes];
+        for k in 0..nodes {
+            for a in 0..3 {
+                let mut total = affine.d_r[3 * k + a];
+                for j in 0..columns {
+                    total += affine.r[3 * k + a][j] * next_u[j];
+                }
+                ru[3 * k + a] = total;
+            }
+        }
+        for k in 0..nodes {
+            let projected = project_glideslope(
+                [ru[3 * k] + lambda_r[3 * k], ru[3 * k + 1] + lambda_r[3 * k + 1], ru[3 * k + 2] + lambda_r[3 * k + 2]],
+                tan_theta,
+            );
+            r_copy[3 * k] = projected[0];
+            r_copy[3 * k + 1] = projected[1];
+            r_copy[3 * k + 2] = projected[2];
+        }
+        for j in 0..columns {
+            lambda_c[j] += next_u[j] - w[j];
+        }
+        for i in 0..3 * nodes {
+            lambda_r[i] += ru[i] - r_copy[i];
+        }
+        u = next_u;
+        x = next_x;
+    }
+
+    let mut max_cone = 0.0_f64;
+    let mut max_gs = 0.0_f64;
+    let cos_tilt = (config.tilt_deg * std::f64::consts::PI / 180.0).cos();
+    for k in 0..nodes {
+        let mass = x[7 * k + 6].exp();
+        let u_node = [u[3 * k], u[3 * k + 1], u[3 * k + 2]];
+        let gamma = u[3 * nodes + k];
+        let magnitude = norm3(u_node);
+        max_cone = max_cone
+            .max(magnitude - gamma)
+            .max(config.thrust_min_n / mass - gamma)
+            .max(gamma - config.thrust_max_n / mass)
+            .max(gamma * cos_tilt - u_node[2]);
+        max_gs = max_gs.max((x[7 * k] * x[7 * k] + x[7 * k + 1] * x[7 * k + 1]).sqrt() - x[7 * k + 2] * tan_theta);
+    }
+    LunarFixedTime {
+        propellant_kg: config.mass_kg - x[7 * nodes + 6].exp(),
+        terminal_position_error_m: (x[7 * nodes].powi(2) + x[7 * nodes + 1].powi(2) + x[7 * nodes + 2].powi(2)).sqrt(),
+        terminal_velocity_ms: (x[7 * nodes + 3].powi(2) + x[7 * nodes + 4].powi(2) + x[7 * nodes + 5].powi(2)).sqrt(),
+        max_cone_violation: max_cone,
+        max_glideslope_violation_m: max_gs,
+        u,
+        x,
+    }
+}
+
 #[cfg(test)]
 mod formation_tests {
     use super::*;
@@ -2031,5 +2806,298 @@ mod formation_tests {
         let (velocity, error) = result.unwrap();
         assert!(error < 1e-5);
         assert!((velocity[0] - reference_velocity[0]).abs() < 0.2);
+    }
+}
+
+#[cfg(test)]
+mod shared_astro_vectors {
+    use super::*;
+    use std::fs;
+
+    #[derive(Clone, Debug)]
+    enum Json {
+        Bool(bool),
+        Num(f64),
+        Str(String),
+        Arr(Vec<Json>),
+        Obj(Vec<(String, Json)>),
+    }
+
+    impl Json {
+        fn get(&self, key: &str) -> &Json {
+            if let Json::Obj(entries) = self {
+                for (k, v) in entries {
+                    if k == key {
+                        return v;
+                    }
+                }
+            }
+            panic!("missing key {key}");
+        }
+        fn arr(&self) -> &[Json] {
+            if let Json::Arr(items) = self { items } else { panic!("expected array") }
+        }
+        fn num(&self) -> f64 {
+            if let Json::Num(value) = self { *value } else { panic!("expected number") }
+        }
+        fn string(&self) -> &str {
+            if let Json::Str(value) = self { value } else { panic!("expected string") }
+        }
+        #[allow(dead_code)]
+        fn boolean(&self) -> bool {
+            if let Json::Bool(value) = self { *value } else { panic!("expected bool") }
+        }
+        fn vec3(&self) -> [f64; 3] {
+            let items = self.arr();
+            [items[0].num(), items[1].num(), items[2].num()]
+        }
+        fn numbers(&self) -> Vec<f64> {
+            self.arr().iter().map(|item| item.num()).collect()
+        }
+    }
+
+    struct Parser<'a> {
+        bytes: &'a [u8],
+        position: usize,
+    }
+
+    impl<'a> Parser<'a> {
+        fn new(text: &'a str) -> Self {
+            Self { bytes: text.as_bytes(), position: 0 }
+        }
+        fn skip(&mut self) {
+            while let Some(byte) = self.bytes.get(self.position) {
+                if matches!(byte, b' ' | b'\n' | b'\r' | b'\t') {
+                    self.position += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+        fn parse(&mut self) -> Json {
+            self.skip();
+            match self.bytes[self.position] {
+                b'{' => self.object(),
+                b'[' => self.array(),
+                b'"' => self.string(),
+                b't' => { self.position += 4; Json::Bool(true) }
+                b'f' => { self.position += 5; Json::Bool(false) }
+                b'n' => { self.position += 4; Json::Bool(false) }
+                _ => self.number(),
+            }
+        }
+        fn number(&mut self) -> Json {
+            let start = self.position;
+            while let Some(byte) = self.bytes.get(self.position) {
+                if matches!(byte, b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9') {
+                    self.position += 1;
+                } else {
+                    break;
+                }
+            }
+            let text = std::str::from_utf8(&self.bytes[start..self.position]).unwrap();
+            Json::Num(text.parse().unwrap())
+        }
+        fn string(&mut self) -> Json {
+            self.position += 1;
+            let mut out = String::new();
+            while self.bytes[self.position] != b'"' {
+                let byte = self.bytes[self.position];
+                if byte == b'\\' {
+                    self.position += 1;
+                    let escaped = self.bytes[self.position];
+                    out.push(match escaped {
+                        b'n' => '\n',
+                        b't' => '\t',
+                        b'"' => '"',
+                        b'\\' => '\\',
+                        other => other as char,
+                    });
+                } else {
+                    out.push(byte as char);
+                }
+                self.position += 1;
+            }
+            self.position += 1;
+            Json::Str(out)
+        }
+        fn array(&mut self) -> Json {
+            self.position += 1;
+            let mut items = Vec::new();
+            loop {
+                self.skip();
+                if self.bytes[self.position] == b']' {
+                    self.position += 1;
+                    break;
+                }
+                items.push(self.parse());
+                self.skip();
+                if self.bytes[self.position] == b',' {
+                    self.position += 1;
+                }
+            }
+            Json::Arr(items)
+        }
+        fn object(&mut self) -> Json {
+            self.position += 1;
+            let mut entries = Vec::new();
+            loop {
+                self.skip();
+                if self.bytes[self.position] == b'}' {
+                    self.position += 1;
+                    break;
+                }
+                let Json::Str(key) = self.string() else { panic!("expected key") };
+                self.skip();
+                assert_eq!(self.bytes[self.position], b':');
+                self.position += 1;
+                let value = self.parse();
+                entries.push((key, value));
+                self.skip();
+                if self.bytes[self.position] == b',' {
+                    self.position += 1;
+                }
+            }
+            Json::Obj(entries)
+        }
+    }
+
+    fn fixture() -> Json {
+        let raw = fs::read_to_string("../shared/astro-vectors.json").expect("read shared fixture");
+        Parser::new(&raw).parse()
+    }
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() <= 1e-9 * 1.0_f64.max(a.abs()).max(b.abs())
+    }
+
+    fn close_slice(got: &[f64], want: &[f64], label: &str) {
+        assert_eq!(got.len(), want.len(), "{label} length");
+        for (index, (a, b)) in got.iter().zip(want.iter()).enumerate() {
+            assert!(close(*a, *b), "{label}[{index}]: {a} != {b}");
+        }
+    }
+
+    #[test]
+    fn multi_rev_lambert_matches_shared_vectors() {
+        let root = fixture();
+        for case in root.get("multiRevLambert").arr() {
+            let solution = solve_lambert_multi_rev(
+                case.get("r1").vec3(),
+                case.get("r2").vec3(),
+                case.get("tof").num(),
+                case.get("mu").num(),
+                case.get("revolutions").num() as usize,
+                case.get("branch").string() == "left",
+                true,
+                80,
+                1e-11,
+            )
+            .expect("lambert case");
+            let expected = case.get("expected");
+            close_slice(&solution.v1, &expected.get("v1").vec3(), "v1");
+            close_slice(&solution.v2, &expected.get("v2").vec3(), "v2");
+            assert!(close(solution.z, expected.get("z").num()));
+            assert!(close(solution.tof_derivative, expected.get("tofDerivative").num()));
+        }
+    }
+
+    #[test]
+    fn sep_matches_shared_vectors() {
+        let root = fixture();
+        for case in root.get("sep").arr() {
+            let config = SepConfig {
+                mu: case.get("config").get("mu").num(),
+                r0_km: case.get("config").get("r0Km").num(),
+                rf_km: case.get("config").get("rfKm").num(),
+                thrust_n: case.get("config").get("thrustN").num(),
+                mass_kg: case.get("config").get("massKg").num(),
+                isp_s: case.get("config").get("ispS").num(),
+            };
+            let arcs: Vec<SepArc> = case
+                .get("arcs")
+                .arr()
+                .iter()
+                .map(|arc| SepArc { throttle: arc.get("throttle").num(), angle_rad: arc.get("angleRad").num() })
+                .collect();
+            let result = propagate_sep(config, &arcs, case.get("durationS").num(), case.get("dtS").num());
+            let expected = case.get("expected");
+            let final_state = expected.get("final");
+            assert!(close(result.final_state.r, final_state.get("r").num()));
+            assert!(close(result.final_state.vr, final_state.get("vr").num()));
+            assert!(close(result.final_state.vt, final_state.get("vt").num()));
+            assert!(close(result.final_state.mass, final_state.get("mass").num()));
+            assert!(close(result.delta_v, expected.get("deltaVKmS").num()));
+        }
+    }
+
+    #[test]
+    fn thrust_cap_projection_is_feasible() {
+        let cap = project_thrust_cap([3.0, 0.0, 0.0], 1.0, 0.5_f64.sqrt());
+        assert!(norm3(cap) <= 1.0 + 1e-12);
+        assert!(cap[2] >= 0.5_f64.sqrt() - 1e-12);
+    }
+
+    #[test]
+    fn glideslope_projection_is_feasible() {
+        let outside = project_glideslope([100.0, 0.0, 1.0], 1.0);
+        assert!((outside[0] * outside[0] + outside[1] * outside[1]).sqrt() <= outside[2] + 1e-9);
+        assert_eq!(project_glideslope([1.0, 0.0, 10.0], 1.0), [1.0, 0.0, 10.0]);
+    }
+
+    #[test]
+    fn multi_rev_branches_are_ordered() {
+        let r1 = [7000.0, 0.0, 0.0];
+        let r2 = [-3000.0, 6000.0, 1000.0];
+        let left = solve_lambert_multi_rev(r1, r2, 9000.0, MU_EARTH, 1, true, true, 80, 1e-11).unwrap();
+        let right = solve_lambert_multi_rev(r1, r2, 9000.0, MU_EARTH, 1, false, true, 80, 1e-11).unwrap();
+        assert!(left.z < right.z);
+        assert!(left.tof_derivative < 0.0);
+        assert!(right.tof_derivative > 0.0);
+    }
+
+    #[test]
+    fn sep_propagation_is_deterministic_and_loses_mass() {
+        let config = SepConfig { mu: MU_EARTH, r0_km: 6778.0, rf_km: 8000.0, thrust_n: 2.0, mass_kg: 2000.0, isp_s: 3000.0 };
+        let arcs = [SepArc { throttle: 1.0, angle_rad: 0.0 }];
+        let a = propagate_sep(config, &arcs, 86400.0, 300.0);
+        let b = propagate_sep(config, &arcs, 86400.0, 300.0);
+        assert_eq!(a.final_state.r, b.final_state.r);
+        assert!(a.final_state.mass <= config.mass_kg);
+        assert!(a.delta_v >= 0.0);
+    }
+
+    #[test]
+    fn lunar_landing_admm_matches_shared_vectors() {
+        let root = fixture();
+        for case in root.get("lunarLanding").arr() {
+            let cfg = case.get("config");
+            let initial = cfg.get("initialState");
+            let config = LunarLandingConfig {
+                position_m: initial.get("positionM").vec3(),
+                velocity_ms: initial.get("velocityMS").vec3(),
+                mass_kg: initial.get("massKg").num(),
+                dry_mass_kg: cfg.get("dryMassKg").num(),
+                thrust_max_n: cfg.get("thrustMaxN").num(),
+                thrust_min_n: cfg.get("thrustMinN").num(),
+                isp_s: cfg.get("ispS").num(),
+                gravity_ms2: 1.625,
+                glideslope_from_vertical_deg: cfg.get("glideslopeFromVerticalDeg").num(),
+                tilt_deg: 35.0,
+                nodes: cfg.get("nodes").num() as usize,
+                admm_iterations: cfg.get("admmIterations").num() as usize,
+                rho_control: 1.0,
+                rho_position: cfg.get("rhoPosition").num(),
+            };
+            let result = solve_lunar_landing_fixed_time(&config, case.get("timeOfFlightS").num());
+            let expected = case.get("expected");
+            close_slice(&result.u, &expected.get("U").numbers(), "U");
+            close_slice(&result.x, &expected.get("X").numbers(), "X");
+            assert!(close(result.propellant_kg, expected.get("propellantKg").num()));
+            assert!(close(result.terminal_position_error_m, expected.get("terminalPositionErrorM").num()));
+            assert!(close(result.terminal_velocity_ms, expected.get("terminalVelocityMS").num()));
+            assert!(close(result.max_cone_violation, expected.get("maxConeViolation").num()));
+            assert!(close(result.max_glideslope_violation_m, expected.get("maxGlideslopeViolationM").num()));
+        }
     }
 }

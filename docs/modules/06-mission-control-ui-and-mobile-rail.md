@@ -1,9 +1,9 @@
 # 06 · Mission Control UI & Mobile Rail
 
-> **Status: Cislunar Lab + 34 px rail shipped; LANDING/SEP tab target.**
-> TypeScript/React: `src/components/CislunarPanel.tsx`,
-> `src/components/MissionSheets.tsx`, `src/components/FlightDirectorConsole.tsx`,
-> `src/components/SceneView.tsx`, `src/render/AetherScene.ts`, `src/styles.css`.
+> **Status: shipped.** TypeScript/React: `src/components/CislunarPanel.tsx`,
+> `src/components/LandingSepPanel.tsx`, `src/components/MissionSheets.tsx`,
+> `src/components/FlightDirectorConsole.tsx`, `src/components/SceneView.tsx`,
+> `src/render/AetherScene.ts`, `src/styles.css`.
 > Visual audits: `docs/visual-audit/`.
 
 ## 1. Purpose & Aerospace Problem Solved
@@ -23,8 +23,8 @@ The UI problem is therefore twofold:
    dispose every geometry/material/observer on unmount. A leak here degrades a
    long mission-control session.
 
-The target `LANDING / SEP` tab adds the powered-descent, SEP-vs-Lambert
-comparator and relay link-budget cards described in blueprints 04 and 05.
+The `LANDING / SEP` tab adds the powered-descent, SEP-vs-Lambert comparator
+and relay link-budget cards described in blueprints 04 and 05.
 
 ## 2. Architecture & Data Flow Diagram
 
@@ -45,7 +45,7 @@ comparator and relay link-budget cards described in blueprints 04 and 05.
           ├─ Swarm Designer
           ├─ Cislunar Station-Keeping ◀── CislunarPanel
           │      Tabs: ORBIT │ GNC │ FORMATION │ TRANSFER │ TELEMETRY
-          │            + (target) LANDING / SEP
+          │            + LANDING / SEP
           ├─ Flight Director Drills
           └─ TLE & Vault
 
@@ -322,10 +322,10 @@ dispose(): void {
 twice in development, so disposal must be idempotent: the `disposed` flag and
 `cancelAnimationFrame` guarantee no zombie loop.
 
-### 4.6 `LANDING / SEP` tab reference (target)
+### 4.6 `LANDING / SEP` tab reference
 
 ```tsx
-// src/components/LandingSepPanel.tsx (target)
+// src/components/LandingSepPanel.tsx (shipped shape; the runtime file is authoritative)
 import { Alert, AlertDescription, AlertTitle } from './ui/alert';
 import { Badge } from './ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card';

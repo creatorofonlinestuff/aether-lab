@@ -4160,3 +4160,96 @@ input[type='range']::-moz-range-thumb {
 
 @keyframes spin { to { transform: rotate(360deg); } }
 .spin { animation: spin 900ms linear infinite; }
+
+/* ------------------------- landing / sep console ------------------------- */
+
+.landing-sep-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.landing-sep-grid > * {
+  min-width: 0;
+}
+
+.landing-slider-label {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  margin: 10px 0 4px;
+  font-family: var(--mono);
+  font-size: 8px;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
+.landing-slider-label b {
+  color: var(--cyan);
+  font-weight: 500;
+}
+
+.descent-plot {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 8px 0;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: #0d0b09;
+}
+
+.throttle-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 44px;
+  padding: 4px;
+  margin: 8px 0;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: #0d0b09;
+}
+
+.throttle-bar {
+  flex: 1 1 0;
+  min-width: 2px;
+  border-radius: 2px 2px 0 0;
+  background: linear-gradient(to top, #c98a5e, #62d9ef);
+}
+
+.landing-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 8px 0;
+}
+
+.comparator-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+  font-family: var(--mono);
+  font-size: 9px;
+  color: var(--muted);
+}
+
+.comparator-row span {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.comparator-row b {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+@media (max-width: 760px) {
+  .landing-sep-grid {
+    grid-template-columns: 1fr;
+  }
+}

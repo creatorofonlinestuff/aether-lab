@@ -1,9 +1,9 @@
 # 05 · Elias-Fano Ephemeris & ISL Graph
 
-> **Status: codec/CSR/recorder shipped; GDOP/link budget target.**
-> TypeScript: `src/lib/telemetry/ephemerisCodec.ts`, `pcg64.ts`,
-> `flightRecorder.ts`, `src/sim/csrConstellation.ts`.
-> Go: `internal/telemetry/ephemeris.go`, `internal/dispersion/montecarlo.go`.
+> **Status: shipped.** TypeScript: `src/lib/telemetry/ephemerisCodec.ts`,
+> `lunarNavLink.ts`, `pcg64.ts`, `flightRecorder.ts`,
+> `src/sim/csrConstellation.ts`. Go: `internal/telemetry/ephemeris.go`,
+> `internal/navlink/navlink.go`, `internal/dispersion/montecarlo.go`.
 > Tests: `ephemerisCodec.test.ts`, `pcg64.test.ts`, `flightRecorder.test.ts`,
 > `csrConstellation.test.ts`, `internal/telemetry/ephemeris_test.go`.
 
@@ -29,8 +29,8 @@ Four compression/graph primitives solve that:
    makes drills replayable; SHA-256 frames form an append-only DAG whose replay
    package is a seed plus command log under 2 KB.
 
-The GDOP/PDOP and Ka-band link-budget stage is the target extension: it turns
-relay geometry and RF physics into the numbers the codec ships.
+The GDOP/PDOP and Ka-band link-budget stage turns relay geometry and RF
+physics into the numbers the codec ships; `internal/navlink` mirrors it in Go.
 
 ## 2. Architecture & Data Flow Diagram
 
@@ -384,10 +384,10 @@ function frameHash(frame: Omit<FlightFrame, 'hash'>): string {
 }
 ```
 
-### 4.7 GDOP/PDOP reference implementation (target)
+### 4.7 GDOP/PDOP reference implementation
 
 ```ts
-// src/lib/telemetry/lunarNavLink.ts (target)
+// src/lib/telemetry/lunarNavLink.ts
 export type Vec3 = [number, number, number];
 
 export interface RelaySite {
@@ -462,10 +462,10 @@ export function relayDop(userKm: Vec3, relays: RelaySite[], elevationMaskDeg = 0
 }
 ```
 
-### 4.8 Ka-band link budget reference implementation (target)
+### 4.8 Ka-band link budget reference implementation
 
 ```ts
-// src/lib/telemetry/lunarNavLink.ts (target)
+// src/lib/telemetry/lunarNavLink.ts
 export interface LinkBudgetConfig {
   transmitPowerDbW: number;
   transmitGainDb: number;
@@ -522,7 +522,7 @@ export function linkBudget(config: LinkBudgetConfig): LinkBudgetResult {
 ### 4.9 Packing the DOP/link report into an ephemeris
 
 ```ts
-// src/lib/telemetry/lunarNavLink.ts (target)
+// src/lib/telemetry/lunarNavLink.ts
 import { encodeEphemeris } from './ephemerisCodec';
 
 export function packNavLinkFrames(frames: { gdop: number; pdop: number; ebN0Db: number; maxKbps: number }[]): Uint8Array {

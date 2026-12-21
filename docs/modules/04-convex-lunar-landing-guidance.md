@@ -1,11 +1,12 @@
 # 04 · Convex Lunar Landing Guidance
 
-> **Status: blueprint target + shipped dispersion.** The LCvx/ADMM landing
-> guidance is a complete reference design; it is not yet a runtime module.
-> `src/sim/monteCarloDispersion.ts` and `internal/dispersion/montecarlo.go`
-> are shipped and quoted in §4.5. The invariants in §5 are the acceptance gate
-> the implementation must pass; they are not claims that a landing test suite
-> already exists.
+> **Status: shipped.** TypeScript: `src/sim/lunarLandingGnc.ts` (ADMM core,
+> feasibility polish, TOF bisection) with `src/sim/__tests__/lunarLandingGnc.test.ts`.
+> Parity cores: `api/py/lunar_landing.py` and `rust-orbital/src/lib.rs`, verified
+> against `shared/astro-vectors.json` at `1e-9`. Dispersion:
+> `src/sim/monteCarloDispersion.ts` and `internal/dispersion/montecarlo.go`.
+> The listing in §4.1 is the blueprint form of the algorithm; the runtime file
+> adds the null-space feasibility polish described in §5.
 
 ## 1. Purpose & Aerospace Problem Solved
 
@@ -242,7 +243,7 @@ exact:
 
 ## 4. Core Reference Implementation Code
 
-### 4.1 Complete TypeScript reference (`src/sim/lunarLandingGnc.ts` target)
+### 4.1 Complete TypeScript reference (`src/sim/lunarLandingGnc.ts`; runtime adds the polish stage)
 
 ```ts
 /**
@@ -782,7 +783,7 @@ export function solveLunarLanding(config: LunarLandingConfig): LandingSolution {
 ### 4.2 Python parity: projection and comparison
 
 ```python
-# api/py/lunar_landing.py (target)
+# api/py/lunar_landing.py (parity surface)
 import math
 
 
@@ -806,7 +807,7 @@ def parity(ts, py, tol=1e-9):
 ### 4.3 Rust parity: thrust-cap projection
 
 ```rust
-// rust-orbital/src/lib.rs (target)
+// rust-orbital/src/lib.rs (parity surface)
 pub fn project_thrust_cap(u: [f64; 3], gamma: f64, cos_tilt: f64) -> [f64; 3] {
     let g = gamma.max(0.0);
     let c = cos_tilt.clamp(-1.0, 1.0);
@@ -832,7 +833,7 @@ pub fn project_thrust_cap(u: [f64; 3], gamma: f64, cos_tilt: f64) -> [f64; 3] {
 ### 4.4 Acceptance test skeleton (blueprint invariants)
 
 ```ts
-// src/sim/__tests__/lunarLandingGnc.test.ts (target)
+// src/sim/__tests__/lunarLandingGnc.test.ts
 import { describe, expect, it } from 'vitest';
 import { solveLunarLanding, type LunarLandingConfig } from '../lunarLandingGnc';
 

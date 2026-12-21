@@ -17,9 +17,9 @@ functions and Monte Carlo checks).
 | 01 | [CR3BP STM & NRHO manifolds](./01-cr3bp-stm-and-nrho-manifolds.md) | `src/sim/cr3bp.ts`, `src/sim/dop853.ts`, `src/sim/linalg.ts`, `src/sim/cislunar.ts`; `rust-orbital/src/lib.rs` | TS, Rust | Shipped |
 | 02 | [MEKF/UKF anomaly navigation](./02-mekf-ukf-anomaly-navigation.md) | `src/sim/navigationFilter.ts`; `api/py/nav_filters.py` | TS, Python | Shipped |
 | 03 | [Formation GNC, Lambert & SEP](./03-formation-gnc-lambert-and-sep.md) | `src/sim/formationGnc.ts`, `src/sim/multiRevLambert.ts`, `src/sim/lowThrustSep.ts`; `rust-orbital/src/lib.rs`; `api/py/formation_gnc.py` | TS, Rust, Python | Shipped (SEP parity is TS-only) |
-| 04 | [Convex lunar landing guidance](./04-convex-lunar-landing-guidance.md) | `src/sim/monteCarloDispersion.ts` + `internal/dispersion` shipped; LCvx reference is a blueprint | TS, Rust, Python, Go | Dispersion shipped · LCvx target |
-| 05 | [Elias-Fano ephemeris & ISL graph](./05-elias-fano-ephemeris-and-isl-graph.md) | `src/lib/telemetry/ephemerisCodec.ts`, `pcg64.ts`, `flightRecorder.ts`, `src/sim/csrConstellation.ts`; `internal/telemetry` | TS, Go | Codec/CSR/recorder shipped · GDOP/link budget target |
-| 06 | [Mission Control UI & mobile rail](./06-mission-control-ui-and-mobile-rail.md) | `src/components/CislunarPanel.tsx`, `MissionSheets.tsx`, `FlightDirectorConsole.tsx`, `src/styles.css`, `src/render/AetherScene.ts` | TS/React | Cislunar Lab + 34 px rail shipped · LANDING/SEP tab target |
+| 04 | [Convex lunar landing guidance](./04-convex-lunar-landing-guidance.md) | `src/sim/lunarLandingGnc.ts`, `src/sim/monteCarloDispersion.ts`; `api/py/lunar_landing.py`; `rust-orbital/src/lib.rs`; `internal/dispersion` | TS, Rust, Python, Go | Shipped |
+| 05 | [Elias-Fano ephemeris & ISL graph](./05-elias-fano-ephemeris-and-isl-graph.md) | `src/lib/telemetry/ephemerisCodec.ts`, `lunarNavLink.ts`, `pcg64.ts`, `flightRecorder.ts`, `src/sim/csrConstellation.ts`; `internal/telemetry`, `internal/navlink` | TS, Go | Shipped |
+| 06 | [Mission Control UI & mobile rail](./06-mission-control-ui-and-mobile-rail.md) | `src/components/CislunarPanel.tsx`, `LandingSepPanel.tsx`, `MissionSheets.tsx`, `FlightDirectorConsole.tsx`, `src/styles.css`, `src/render/AetherScene.ts` | TS/React | Shipped |
 
 **Status discipline:** a blueprint marked *target* specifies a module that is not
 yet in the runtime tree. Its code listings are complete reference
