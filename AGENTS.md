@@ -109,6 +109,10 @@ Vercel CLI auth is separate from app runtime; no secrets are baked in.
 
 - Units: km, seconds, km/s; angles radians internally, degrees in UI.
 - Physics must stay deterministic and testable without a browser.
+- CR3BP→descent handoff: `src/sim/descentHandoff.ts` converts a synodic state
+  into a Moon-relative ENU `LunarLandingConfig`. LCvx diagnostics and dual
+  warm-starts live in `src/sim/lunarLandingGnc.ts`; the MEKF 3σ ellipse is in
+  `src/components/LandingSepPanel.tsx`.
 - Numerics are leaves: `src/sim/dop853.ts` (adaptive DOP853) and
   `src/sim/linalg.ts` (dense linear algebra) import no dynamics; `cr3bp.ts`
   re-exports their public surface for compatibility. Solvers import the leaf

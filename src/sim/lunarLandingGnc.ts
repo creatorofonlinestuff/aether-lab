@@ -47,8 +47,28 @@ export interface LandingNode {
   glideslopeSlackM: number;
 }
 
+export type LandingInfeasibility =
+  | 'terminal-position'
+  | 'terminal-velocity'
+  | 'thrust-cone'
+  | 'glideslope'
+  | 'dry-mass'
+  | 'admm-primal'
+  | 'admm-dual'
+  | 'diverged';
+
+/** Dual and primal state that can warm-start another fixed-time solve. */
+export interface LandingWarmStart {
+  U: number[];
+  W: number[];
+  Rcopy: number[];
+  lambdaC: number[];
+  lambdaR: number[];
+}
+
 export interface LandingSolution {
   nodes: LandingNode[];
+  infeasibility: LandingInfeasibility[];
   timeOfFlightS: number;
   propellantKg: number;
   terminalPositionErrorM: number;
@@ -79,6 +99,9 @@ export interface FixedTimeResult {
   terminalVelocityMS: number;
   finalMassKg: number;
   feasible: boolean;
+  infeasibility: LandingInfeasibility[];
+  diverged: boolean;
+  warmStart: LandingWarmStart;
 }
 
 const G0 = 9.80665;
@@ -297,8 +320,17 @@ export function projectThrustSet(u: Vec3, gamma: number, z: number, config: Luna
 
 // ------------------------------- ADMM --------------------------------------
 
-/** Solve the fixed-time LCvx problem with projected ADMM. Exported for parity. */
-export function solveLunarLandingFixedTime(config: LunarLandingConfig, timeOfFlightS: number): FixedTimeResult {
+/**
+ * Solve the fixed-time LCvx problem with projected ADMM. Exported for parity.
+ * An optional warm start reuses the primal/dual state of a nearby time of
+ * flight; omitting it keeps the deterministic cold path used by the shared
+ * cross-language fixture.
+ */
+export function solveLunarLandingFixedTime(
+  config: LunarLandingConfig,
+  timeOfFlightS: number,
+  warmStart?: LandingWarmStart,
+): FixedTimeResult {
   if (!(timeOfFlightS > 0)) throw new Error('lunar-landing: time of flight must be positive');
   const layout = layoutOf(config, timeOfFlightS);
   const affine = buildAffine(config, layout);
@@ -371,12 +403,23 @@ export function solveLunarLandingFixedTime(config: LunarLandingConfig, timeOfFli
   let lambdaC = new Array<number>(columns).fill(0);
   for (let k = 0; k < nodes; k++) lambdaC[3 * nodes + k] = -layout.dt / rhoControl;
   let lambdaR = new Float64Array(3 * nodes);
+  if (warmStart && warmStart.U.length === columns) {
+    U = warmStart.U.slice();
+    W = warmStart.W.slice();
+    Rcopy = Float64Array.from(warmStart.Rcopy);
+    lambdaC = warmStart.lambdaC.slice();
+    lambdaR = Float64Array.from(warmStart.lambdaR);
+    // The Gamma multiplier scales with dt, so re-anchor it for the new TOF.
+    for (let k = 0; k < nodes; k++) lambdaC[3 * nodes + k] = -layout.dt / rhoControl;
+    X = rolloutLanding(U, config, layout);
+  }
   const tanTheta = Math.tan(((config.glideslopeFromVerticalDeg ?? 75) * Math.PI) / 180);
   const maxIterations = config.admmIterations ?? 400;
   const tolerance = config.admmTolerance ?? 1e-3;
   let primalResidual = Infinity;
   let dualResidual = Infinity;
   let iterations = 0;
+  let diverged = false;
 
   for (; iterations < maxIterations; iterations++) {
     const rhs = new Array<number>(columns).fill(0);
@@ -395,12 +438,21 @@ export function solveLunarLandingFixedTime(config: LunarLandingConfig, timeOfFli
     for (let j = 0; j < columns; j++) rhs[j] += rhoPosition * RtTarget[j];
 
     const U0 = choleskySolve(L, rhs);
-    if (!U0.every(Number.isFinite)) throw new Error(`lunar-landing: non-finite QP solution at iteration ${iterations}`);
+    if (!U0.every(Number.isFinite)) {
+      diverged = true;
+      break;
+    }
     const eta = affine.E.map((row) => row.reduce((sum, value, j) => sum + value * U0[j], 0));
     const nu = solveSmall(S, eta.map((value, i) => value - affine.bTerminal[i]));
-    if (!nu) break;
+    if (!nu) {
+      diverged = true;
+      break;
+    }
     const nextU = U0.map((value, j) => value - HinvEt[j].reduce((sum, column, i) => sum + column * nu[i], 0));
-    if (!nextU.every(Number.isFinite)) throw new Error(`lunar-landing: non-finite control at iteration ${iterations}`);
+    if (!nextU.every(Number.isFinite)) {
+      diverged = true;
+      break;
+    }
 
     const Wprev = W.slice();
     const Rprev = Float64Array.from(Rcopy);
@@ -592,12 +644,18 @@ export function solveLunarLandingFixedTime(config: LunarLandingConfig, timeOfFli
   const terminalPositionErrorM = Math.hypot(X[7 * nodes], X[7 * nodes + 1], X[7 * nodes + 2]);
   const terminalVelocityMS = Math.hypot(X[7 * nodes + 3], X[7 * nodes + 4], X[7 * nodes + 5]);
   const finalMassKg = Math.exp(X[7 * nodes + 6]);
-  const feasible =
-    maxConeViolation <= 1e-3 &&
-    maxGlideslopeViolationM <= 1e-3 &&
-    terminalPositionErrorM <= (config.finalPositionToleranceM ?? 0.5) &&
-    terminalVelocityMS <= (config.finalVelocityToleranceMS ?? 0.1) &&
-    finalMassKg >= config.dryMassKg;
+  const infeasibility: LandingInfeasibility[] = [];
+  if (terminalPositionErrorM > (config.finalPositionToleranceM ?? 0.5)) infeasibility.push('terminal-position');
+  if (terminalVelocityMS > (config.finalVelocityToleranceMS ?? 0.1)) infeasibility.push('terminal-velocity');
+  if (maxConeViolation > 1e-3) infeasibility.push('thrust-cone');
+  if (maxGlideslopeViolationM > 1e-3) infeasibility.push('glideslope');
+  if (finalMassKg < config.dryMassKg) infeasibility.push('dry-mass');
+  if (primalResidual > tolerance) infeasibility.push('admm-primal');
+  if (dualResidual > tolerance) infeasibility.push('admm-dual');
+  if (diverged) infeasibility.push('diverged');
+  // ADMM residuals are diagnostics: a physically feasible iterate may still
+  // have a dual residual above tolerance at the iteration cap.
+  const feasible = !infeasibility.some((code) => code !== 'admm-primal' && code !== 'admm-dual');
   return {
     timeOfFlightS,
     nodes,
@@ -615,6 +673,15 @@ export function solveLunarLandingFixedTime(config: LunarLandingConfig, timeOfFli
     terminalVelocityMS,
     finalMassKg,
     feasible,
+    infeasibility,
+    diverged,
+    warmStart: {
+      U: U.slice(),
+      W: W.slice(),
+      Rcopy: Array.from(Rcopy),
+      lambdaC: lambdaC.slice(),
+      lambdaR: Array.from(lambdaR),
+    },
   };
 }
 
@@ -666,6 +733,7 @@ function toSolution(result: FixedTimeResult, config: LunarLandingConfig, converg
     primalResidual: result.primalResidual,
     dualResidual: result.dualResidual,
     converged,
+    infeasibility: result.infeasibility,
   };
 }
 
@@ -679,7 +747,7 @@ export function solveLunarLanding(config: LunarLandingConfig): LandingSolution {
   const steps = config.bisectionSteps ?? 10;
   for (let step = 0; step < steps && hi - lo > 1e-2 * hi; step++) {
     const mid = 0.5 * (lo + hi);
-    const trial = solveLunarLandingFixedTime(config, mid);
+    const trial = solveLunarLandingFixedTime(config, mid, best.warmStart);
     if (trial.feasible) {
       hi = mid;
       best = trial;

@@ -8,6 +8,7 @@ import {
 } from '../sim/lunarLandingGnc';
 import { solveLambertMultiRev } from '../sim/multiRevLambert';
 import { planSepSpiral } from '../sim/lowThrustSep';
+import { Mekf, quatFromRotationVector, quatMultiply, type Vec3 } from '../sim/navigationFilter';
 import { linkBudget, relayDop, type LinkBudgetConfig, type RelaySite } from '../lib/telemetry/lunarNavLink';
 import { Badge } from './ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card';
@@ -68,6 +69,95 @@ const LINK: LinkBudgetConfig = {
 
 function horizontalRange(node: LandingNode): number {
   return Math.hypot(node.positionM[0], node.positionM[1]);
+}
+
+const DEG = Math.PI / 180;
+
+/** Deterministic MEKF run; returns the 3-sigma attitude ellipse geometry. */
+function runMekfEllipse() {
+  const identity = (n: number): number[][] =>
+    Array.from({ length: n }, (_, i) => Array.from({ length: n }, (_, j) => (i === j ? 1 : 0)));
+  const mekf = new Mekf(
+    [1, 0, 0, 0],
+    [0, 0, 0],
+    identity(6).map((row, i) =>
+      row.map((_, j) => (i === j ? (i < 3 ? ([1, 0.01, 0.5][i] * DEG) ** 2 : (0.05 * DEG) ** 2) : 0)),
+    ),
+    { starSigma: 0.05 * DEG, sunSigma: 5e-4, gyroNoise: 1e-6, biasRandomWalk: 1e-11 },
+  );
+  for (let k = 0; k < 6; k++) {
+    mekf.predict([1e-4 * Math.sin(k * 0.1), 5e-5 * Math.cos(k * 0.07), 2e-5], 0.1);
+    const noise: Vec3 = [2e-5 * Math.sin(k * 0.31), 2e-5 * Math.cos(k * 0.17), 1e-5 * Math.sin(k * 0.23)];
+    mekf.updateStarTracker(quatMultiply(quatFromRotationVector(noise), [1, 0, 0, 0]));
+  }
+  const c11 = mekf.P[0][0];
+  const c22 = mekf.P[1][1];
+  const c12 = mekf.P[0][1];
+  const mean = (c11 + c22) / 2;
+  const radius = Math.hypot((c11 - c22) / 2, c12);
+  const lambdaMajor = Math.max(mean + radius, 0);
+  const lambdaMinor = Math.max(mean - radius, 0);
+  const angleRad = 0.5 * Math.atan2(2 * c12, c11 - c22);
+  return {
+    majorDeg: 3 * Math.sqrt(lambdaMajor) / DEG,
+    minorDeg: 3 * Math.sqrt(lambdaMinor) / DEG,
+    angleDeg: angleRad / DEG,
+    bias3SigmaDegS: 3 * Math.sqrt(Math.max(mekf.P[3][3], 0)) / DEG,
+  };
+}
+
+function MekfEllipseCard() {
+  const ellipse = useMemo(() => runMekfEllipse(), []);
+  const scale = 40 / Math.max(ellipse.majorDeg, 1e-12);
+  const rx = Math.min(88, Math.max(2, ellipse.majorDeg * scale));
+  const ry = Math.min(52, Math.max(1, ellipse.minorDeg * scale));
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle><Satellite size={12} /> MEKF Attitude 3σ</CardTitle>
+        <CardDescription>Quaternion MEKF · 6 star-tracker updates · covariance ellipse</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <svg className="mekf-ellipse" viewBox="0 0 200 120" role="img" aria-label="MEKF 3-sigma attitude covariance ellipse">
+          <line x1={100} y1={8} x2={100} y2={112} className="viz-axis" />
+          <line x1={12} y1={60} x2={188} y2={60} className="viz-axis" />
+          <ellipse
+            cx={100}
+            cy={60}
+            rx={rx}
+            ry={ry}
+            transform={`rotate(${(-ellipse.angleDeg).toFixed(3)} 100 60)`}
+            fill="rgba(98,217,239,0.10)"
+            stroke="#62d9ef"
+            strokeWidth={1.4}
+          />
+          <line
+            x1={100 - rx * Math.cos(ellipse.angleDeg * DEG)}
+            y1={60 + rx * Math.sin(ellipse.angleDeg * DEG)}
+            x2={100 + rx * Math.cos(ellipse.angleDeg * DEG)}
+            y2={60 - rx * Math.sin(ellipse.angleDeg * DEG)}
+            stroke="#ffb454"
+            strokeWidth={1}
+          />
+          <circle cx={100} cy={60} r={1.8} fill="#ffb454" />
+        </svg>
+        <div className="landing-metrics">
+          <Badge variant="cyan">3σ MAJ {ellipse.majorDeg.toExponential(2)}°</Badge>
+          <Badge variant="amber">3σ MIN {ellipse.minorDeg.toExponential(2)}°</Badge>
+          <Badge variant="outline">BIAS 3σ {ellipse.bias3SigmaDegS.toExponential(2)}°/s</Badge>
+        </div>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span className="hint-note">ELLIPSE FROM THE TOP-LEFT 2×2 BLOCK OF P · 3σ MAHALANOBIS</span>
+          </TooltipTrigger>
+          <TooltipContent>
+            The covariance ellipse axes are 3× the square roots of the eigenvalues of the x-y attitude
+            covariance; the rotation is the principal-axis angle.
+          </TooltipContent>
+        </Tooltip>
+      </CardContent>
+    </Card>
+  );
 }
 
 function DescentPlot({ nodes }: { nodes: LandingNode[] }) {
@@ -164,6 +254,8 @@ export function LandingSepPanel() {
           </Alert>
         </CardContent>
       </Card>
+
+      <MekfEllipseCard />
 
       <Card>
         <CardHeader>

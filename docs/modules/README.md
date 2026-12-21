@@ -86,6 +86,6 @@ python -m pytest tests/python -q
 npm run build
 ```
 
-Reference counts at this milestone: 326 Vitest tests, 28 Cargo tests and 36
+Reference counts at this milestone: 343 Vitest tests, 35 Cargo tests and 39
 pytest tests. Counts are a floor, never a target to game: add tests for new
 behaviour instead of deleting failing ones.

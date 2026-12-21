@@ -4253,3 +4253,14 @@ input[type='range']::-moz-range-thumb {
     grid-template-columns: 1fr;
   }
 }
+
+.mekf-ellipse {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 160px;
+  margin: 6px 0;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: #0d0b09;
+}

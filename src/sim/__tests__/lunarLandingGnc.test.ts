@@ -26,19 +26,6 @@ const CONFIG: LunarLandingConfig = {
 describe('lunar landing guidance', () => {
   it('pinpoints the pad and nulls the touchdown velocity', () => {
     const solution = solveLunarLanding(CONFIG);
-    console.log({
-      converged: solution.converged,
-      tof: solution.timeOfFlightS,
-      posErr: solution.terminalPositionErrorM,
-      vel: solution.terminalVelocityMS,
-      cone: solution.maxConeViolation,
-      gs: solution.maxGlideslopeViolationM,
-      thrustN: solution.maxThrustViolationN,
-      iters: solution.admmIterations,
-      primal: solution.primalResidual,
-      dual: solution.dualResidual,
-      prop: solution.propellantKg,
-    });
     expect(solution.converged).toBe(true);
     expect(solution.terminalPositionErrorM).toBeLessThan(0.5);
     expect(solution.terminalVelocityMS).toBeLessThan(0.1);
@@ -55,6 +42,21 @@ describe('lunar landing guidance', () => {
       expect(node.massKg).toBeGreaterThanOrEqual(CONFIG.dryMassKg);
       expect(node.glideslopeSlackM).toBeGreaterThanOrEqual(-1e-3);
     }
+  }, 60000);
+
+  it('flags an infeasible time of flight instead of returning a silent failure', () => {
+    const result = solveLunarLandingFixedTime({ ...CONFIG, admmIterations: 150, polishIterations: 100 }, 20);
+    expect(result.feasible).toBe(false);
+    expect(result.infeasibility.length).toBeGreaterThan(0);
+  }, 60000);
+
+  it('warm-starts from a nearby solution without losing terminal accuracy', () => {
+    const budget = { ...CONFIG, admmIterations: 400, polishIterations: 0 };
+    const cold = solveLunarLandingFixedTime(budget, 300);
+    const warm = solveLunarLandingFixedTime(budget, 300, cold.warmStart);
+    expect(warm.terminalPositionErrorM).toBeLessThan(0.5);
+    expect(warm.terminalVelocityMS).toBeLessThan(0.1);
+    expect(warm.primalResidual).toBeLessThan(cold.primalResidual * 1.5);
   }, 60000);
 
   it('is deterministic', () => {
