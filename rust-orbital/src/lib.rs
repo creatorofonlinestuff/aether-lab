@@ -956,3 +956,529 @@ mod adaptive_tests {
         assert!((rk[0] - exact).abs() < (euler - exact).abs() * 1e-3);
     }
 }
+
+// =====================================================================
+// Level 3 astrodynamics: DOP853 8th order + CR3BP variational STM
+// =====================================================================
+
+const DOP_C: [f64; 12] = [
+    0.0,
+    0.526001519587677318785587544488e-1,
+    0.789002279381515978178381316732e-1,
+    0.118350341907227396726757197510,
+    0.281649658092772603273242802490,
+    0.333333333333333333333333333333,
+    0.25,
+    0.307692307692307692307692307692,
+    0.651282051282051282051282051282,
+    0.6,
+    0.857142857142857142857142857142,
+    1.0,
+];
+
+const DOP_A: [[f64; 12]; 12] = [
+    [0.0; 12],
+    [5.26001519587677318785587544488e-2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [1.97250569845378994544595329183e-2, 5.91751709536136983633785987549e-2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [2.95875854768068491816892993775e-2, 0.0, 8.87627564304205475450678981324e-2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [2.41365134159266685502369798665e-1, 0.0, -8.84549479328286085344864962717e-1, 9.24834003261792003115737966543e-1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [3.7037037037037037037037037037e-2, 0.0, 0.0, 1.70828608729473871279604482173e-1, 1.25467687566822425016691814123e-1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [3.7109375e-2, 0.0, 0.0, 1.70252211019544039314978060272e-1, 6.02165389804559606850219397283e-2, -1.7578125e-2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [3.70920001185047927108779319836e-2, 0.0, 0.0, 1.70383925712239993810214054705e-1, 1.07262030446373284651809199168e-1, -1.53194377486244017527936158236e-2, 8.27378916381402288758473766002e-3, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [6.24110958716075717114429577812e-1, 0.0, 0.0, -3.36089262944694129406857109825, -8.68219346841726006818189891453e-1, 2.75920996994467083049415600797e1, 2.01540675504778934086186788979e1, -4.34898841810699588477366255144e1, 0.0, 0.0, 0.0, 0.0],
+    [4.77662536438264365890433908527e-1, 0.0, 0.0, -2.48811461997166764192642586468, -5.90290826836842996371446475743e-1, 2.12300514481811942347288949897e1, 1.52792336328824235832596922938e1, -3.32882109689848629194453265587e1, -2.03312017085086261358222928593e-2, 0.0, 0.0, 0.0],
+    [-9.3714243008598732571704021658e-1, 0.0, 0.0, 5.18637242884406370830023853209, 1.09143734899672957818500254654, -8.14978701074692612513997267357, -1.85200656599969598641566180701e1, 2.27394870993505042818970056734e1, 2.49360555267965238987089396762, -3.0467644718982195003823669022, 0.0, 0.0],
+    [2.27331014751653820792359768449, 0.0, 0.0, -1.05344954667372501984066689879e1, -2.00087205822486249909675718444, -1.79589318631187989172765950534e1, 2.79488845294199600508499808837e1, -2.85899827713502369474065508674, -8.87285693353062954433549289258, 1.23605671757943030647266201528e1, 6.43392746015763530355970484046e-1, 0.0],
+];
+
+const DOP_B: [f64; 12] = [
+    5.42937341165687622380535766363e-2,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    4.45031289275240888144113950566,
+    1.89151789931450038304281599044,
+    -5.8012039600105847814672114227,
+    3.1116436695781989440891606237e-1,
+    -1.52160949662516078556178806805e-1,
+    2.01365400804030348374776537501e-1,
+    4.47106157277725905176885569043e-2,
+];
+
+const DOP_E5: [f64; 12] = [
+    0.1312004499419488073250102996e-1,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    -0.1225156446376204440720569753e1,
+    -0.4957589496572501915214079952,
+    0.1664377182454986536961530415e1,
+    -0.350328848749973681688648729,
+    0.3341791187130174790297318841,
+    0.8192320648511571246570742613e-1,
+    -0.2235530786388629525884427845e-1,
+];
+
+/// One adaptive Dormand-Prince 8(5,3) step: (state, error norm, next step).
+pub fn dop853_step<F: Fn(f64, &[f64]) -> Vec<f64>>(
+    f: F,
+    t: f64,
+    y: &[f64],
+    h: f64,
+    tolerance: f64,
+) -> (Vec<f64>, f64, f64) {
+    let n = y.len();
+    let mut k: Vec<Vec<f64>> = Vec::with_capacity(12);
+    for stage in 0..12 {
+        let mut yi = vec![0.0f64; n];
+        for j in 0..n {
+            let mut sum = 0.0;
+            for s in 0..stage {
+                let a = DOP_A[stage][s];
+                if a != 0.0 {
+                    sum += a * k[s][j];
+                }
+            }
+            yi[j] = y[j] + h * sum;
+        }
+        k.push(f(t + DOP_C[stage] * h, &yi));
+    }
+    let mut next = vec![0.0f64; n];
+    let mut error_sq = 0.0;
+    for j in 0..n {
+        let mut sum = 0.0;
+        let mut err = 0.0;
+        for s in 0..12 {
+            sum += DOP_B[s] * k[s][j];
+            err += DOP_E5[s] * k[s][j];
+        }
+        next[j] = y[j] + h * sum;
+        let scale = tolerance * (1.0 + y[j].abs());
+        error_sq += ((h * err) / scale).powi(2);
+    }
+    let error = (error_sq / n as f64).sqrt();
+    let factor = if error == 0.0 { 10.0 } else { (0.9 * error.powf(-0.125)).clamp(0.2, 10.0) };
+    (next, error, h * factor)
+}
+
+/// Adaptive 8th-order integration returning every accepted step.
+pub fn integrate_dop853_samples<F: Fn(f64, &[f64]) -> Vec<f64>>(
+    f: F,
+    y0: &[f64],
+    t0: f64,
+    t1: f64,
+    tolerance: f64,
+    max_step: f64,
+) -> Vec<(f64, Vec<f64>)> {
+    let mut t = t0;
+    let mut y = y0.to_vec();
+    let span = (t1 - t0).abs();
+    let direction = if t1 >= t0 { 1.0 } else { -1.0 };
+    let mut h = max_step.min(span) * direction;
+    let mut samples = vec![(t, y.clone())];
+    let mut steps = 0usize;
+    while (t1 - t) * direction > 1e-15 && steps < 500_000 {
+        if (t + h - t1) * direction > 0.0 {
+            h = t1 - t;
+        }
+        let (candidate, error, h_next) = dop853_step(&f, t, &y, h, tolerance);
+        steps += 1;
+        if error > 1.0 && h.abs() > 1e-13 {
+            h = h_next;
+            continue;
+        }
+        t += h;
+        y = candidate;
+        samples.push((t, y.clone()));
+        h = h_next;
+        if (t1 - t) * direction < h.abs() {
+            h = t1 - t;
+        }
+    }
+    samples
+}
+
+/// Adaptive 8th-order integration returning the final state.
+pub fn integrate_dop853<F: Fn(f64, &[f64]) -> Vec<f64>>(
+    f: F,
+    y0: &[f64],
+    t0: f64,
+    t1: f64,
+    tolerance: f64,
+    max_step: f64,
+) -> Vec<f64> {
+    integrate_dop853_samples(f, y0, t0, t1, tolerance, max_step)
+        .pop()
+        .map(|(_, y)| y)
+        .unwrap_or_else(|| y0.to_vec())
+}
+
+/// 6x6 Jacobian of the CR3BP vector field.
+pub fn cr3bp_jacobian(state: &[f64], mu: f64) -> [[f64; 6]; 6] {
+    let (x, y, z) = (state[0], state[1], state[2]);
+    let r1 = ((x + mu).powi(2) + y * y + z * z).sqrt().max(1e-12);
+    let r2 = ((x - 1.0 + mu).powi(2) + y * y + z * z).sqrt().max(1e-12);
+    let r1c = r1.powi(3);
+    let r2c = r2.powi(3);
+    let r1f = r1.powi(5);
+    let r2f = r2.powi(5);
+    let base = -(1.0 - mu) / r1c - mu / r2c;
+    let oxx = base + 1.0 + 3.0 * (1.0 - mu) * (x + mu).powi(2) / r1f + 3.0 * mu * (x - 1.0 + mu).powi(2) / r2f;
+    let oyy = base + 1.0 + 3.0 * (1.0 - mu) * y * y / r1f + 3.0 * mu * y * y / r2f;
+    let ozz = base + 3.0 * (1.0 - mu) * z * z / r1f + 3.0 * mu * z * z / r2f;
+    let oxy = 3.0 * (1.0 - mu) * (x + mu) * y / r1f + 3.0 * mu * (x - 1.0 + mu) * y / r2f;
+    let oxz = 3.0 * (1.0 - mu) * (x + mu) * z / r1f + 3.0 * mu * (x - 1.0 + mu) * z / r2f;
+    let oyz = 3.0 * (1.0 - mu) * y * z / r1f + 3.0 * mu * y * z / r2f;
+    [
+        [0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+        [oxx, oxy, oxz, 0.0, 2.0, 0.0],
+        [oxy, oyy, oyz, -2.0, 0.0, 0.0],
+        [oxz, oyz, ozz, 0.0, 0.0, 0.0],
+    ]
+}
+
+/// Variational equations for [state(6); Phi(36) row-major].
+pub fn cr3bp_variational_derivative(y: &[f64], mu: f64) -> Vec<f64> {
+    let state = &y[0..6];
+    let mut out = cr3bp_derivative(state, mu);
+    let a = cr3bp_jacobian(state, mu);
+    for i in 0..6 {
+        for j in 0..6 {
+            let mut sum = 0.0;
+            for k in 0..6 {
+                sum += a[i][k] * y[6 + k * 6 + j];
+            }
+            out.push(sum);
+        }
+    }
+    out
+}
+
+/// Final (state, STM) after propagating the variational equations.
+pub fn cr3bp_stm(state0: &[f64], mu: f64, t_end: f64, tolerance: f64, max_step: f64) -> ([f64; 6], [[f64; 6]; 6]) {
+    let mut y0 = state0.to_vec();
+    for i in 0..6 {
+        for j in 0..6 {
+            y0.push(if i == j { 1.0 } else { 0.0 });
+        }
+    }
+    let final_y = integrate_dop853(|_t, y| cr3bp_variational_derivative(y, mu), &y0, 0.0, t_end, tolerance, max_step);
+    let mut state = [0.0f64; 6];
+    let mut stm = [[0.0f64; 6]; 6];
+    for i in 0..6 {
+        state[i] = final_y[i];
+        for j in 0..6 {
+            stm[i][j] = final_y[6 + i * 6 + j];
+        }
+    }
+    (state, stm)
+}
+
+/// Symplectic defect in canonical coordinates p = v + A(r), A = (-y, x, 0).
+pub fn canonical_symplectic_defect(stm: &[[f64; 6]; 6]) -> f64 {
+    let c = [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]];
+    let mut t_shear = [[0.0f64; 6]; 6];
+    let mut t_inverse = [[0.0f64; 6]; 6];
+    for i in 0..6 {
+        for j in 0..6 {
+            if i < 3 {
+                t_shear[i][j] = if i == j { 1.0 } else { 0.0 };
+                t_inverse[i][j] = if i == j { 1.0 } else { 0.0 };
+            } else {
+                let k = i - 3;
+                t_shear[i][j] = if j < 3 { c[k][j] } else if i == j { 1.0 } else { 0.0 };
+                t_inverse[i][j] = if j < 3 { -c[k][j] } else if i == j { 1.0 } else { 0.0 };
+            }
+        }
+    }
+    let mut tmp = [[0.0f64; 6]; 6];
+    let mut phi_p = [[0.0f64; 6]; 6];
+    for i in 0..6 {
+        for j in 0..6 {
+            for k in 0..6 {
+                tmp[i][j] += t_shear[i][k] * stm[k][j];
+            }
+        }
+    }
+    for i in 0..6 {
+        for j in 0..6 {
+            for k in 0..6 {
+                phi_p[i][j] += tmp[i][k] * t_inverse[k][j];
+            }
+        }
+    }
+    let mut j_mat = [[0.0f64; 6]; 6];
+    for i in 0..6 {
+        for j in 0..6 {
+            if i < 3 && j == i + 3 {
+                j_mat[i][j] = 1.0;
+            } else if i >= 3 && j == i - 3 {
+                j_mat[i][j] = -1.0;
+            }
+        }
+    }
+    let phi_t: [[f64; 6]; 6] = std::array::from_fn(|i| std::array::from_fn(|j| phi_p[j][i]));
+    let mut product = [[0.0f64; 6]; 6];
+    for i in 0..6 {
+        for j in 0..6 {
+            for k in 0..6 {
+                for l in 0..6 {
+                    product[i][j] += phi_t[i][k] * j_mat[k][l] * phi_p[l][j];
+                }
+            }
+        }
+    }
+    let mut defect = 0.0f64;
+    for i in 0..6 {
+        for j in 0..6 {
+            defect = defect.max((product[i][j] - j_mat[i][j]).abs());
+        }
+    }
+    defect
+}
+
+fn hermite_value(y0: f64, y1: f64, d0: f64, d1: f64, dt: f64, theta: f64) -> f64 {
+    let t2 = theta * theta;
+    let t3 = t2 * theta;
+    (2.0 * t3 - 3.0 * t2 + 1.0) * y0
+        + (t3 - 2.0 * t2 + theta) * dt * d0
+        + (-2.0 * t3 + 3.0 * t2) * y1
+        + (t3 - t2) * dt * d1
+}
+
+fn hermite_slope(y0: f64, y1: f64, d0: f64, d1: f64, dt: f64, theta: f64) -> f64 {
+    let t2 = theta * theta;
+    (6.0 * t2 - 6.0 * theta) * y0
+        + (3.0 * t2 - 4.0 * theta + 1.0) * dt * d0
+        + (-6.0 * t2 + 6.0 * theta) * y1
+        + (3.0 * t2 - 2.0 * theta) * dt * d1
+}
+
+/// First y = 0 crossing with the STM carried through the event.
+pub fn half_period_stm(state0: &[f64], mu: f64, max_t: f64, tolerance: f64) -> Option<([f64; 6], [[f64; 6]; 6], f64)> {
+    let chunk = 0.25;
+    let mut state = state0.to_vec();
+    let mut t = 0.0;
+    let mut phi_acc = [[0.0f64; 6]; 6];
+    for i in 0..6 {
+        phi_acc[i][i] = 1.0;
+    }
+    let chunks = (max_t / chunk).ceil() as usize;
+    for _ in 0..chunks {
+        let mut y0 = state.clone();
+        for i in 0..6 {
+            for j in 0..6 {
+                y0.push(if i == j { 1.0 } else { 0.0 });
+            }
+        }
+        let samples = integrate_dop853_samples(
+            |_t, y| cr3bp_variational_derivative(y, mu),
+            &y0,
+            t,
+            t + chunk,
+            tolerance,
+            chunk / 8.0,
+        );
+        for s in 1..samples.len() {
+            let (tp, yp) = &samples[s - 1];
+            let (tc, yc) = &samples[s];
+            if yp[1] == 0.0 {
+                continue;
+            }
+            if yp[1] * yc[1] < 0.0 && *tc > 1e-6 {
+                let dt = tc - tp;
+                let fp = cr3bp_variational_derivative(yp, mu);
+                let fc = cr3bp_variational_derivative(yc, mu);
+                let mut theta = yp[1] / (yp[1] - yc[1]);
+                for _ in 0..8 {
+                    let value = hermite_value(yp[1], yc[1], fp[1], fc[1], dt, theta);
+                    let slope = hermite_slope(yp[1], yc[1], fp[1], fc[1], dt, theta);
+                    if slope.abs() < 1e-14 {
+                        break;
+                    }
+                    theta = (theta - value / slope).clamp(0.0, 1.0);
+                }
+                let mut crossing = [0.0f64; 6];
+                for j in 0..6 {
+                    crossing[j] = hermite_value(yp[j], yc[j], fp[j], fc[j], dt, theta);
+                }
+                let mut phi_chunk = [[0.0f64; 6]; 6];
+                for i in 0..6 {
+                    for j in 0..6 {
+                        phi_chunk[i][j] = yp[6 + i * 6 + j] + (yc[6 + i * 6 + j] - yp[6 + i * 6 + j]) * theta;
+                    }
+                }
+                let mut stm = [[0.0f64; 6]; 6];
+                for i in 0..6 {
+                    for j in 0..6 {
+                        for k in 0..6 {
+                            stm[i][j] += phi_chunk[i][k] * phi_acc[k][j];
+                        }
+                    }
+                }
+                return Some((crossing, stm, tp + dt * theta));
+            }
+        }
+        let (_, last) = samples.last()?;
+        let mut phi_chunk = [[0.0f64; 6]; 6];
+        for i in 0..6 {
+            for j in 0..6 {
+                phi_chunk[i][j] = last[6 + i * 6 + j];
+            }
+        }
+        let mut next_acc = [[0.0f64; 6]; 6];
+        for i in 0..6 {
+            for j in 0..6 {
+                for k in 0..6 {
+                    next_acc[i][j] += phi_chunk[i][k] * phi_acc[k][j];
+                }
+            }
+        }
+        phi_acc = next_acc;
+        state = last[0..6].to_vec();
+        t += chunk;
+    }
+    None
+}
+
+fn solve2(m: [[f64; 2]; 2], b: [f64; 2]) -> Option<[f64; 2]> {
+    let det = m[0][0] * m[1][1] - m[0][1] * m[1][0];
+    if det.abs() < 1e-18 {
+        return None;
+    }
+    Some([
+        (m[1][1] * b[0] - m[0][1] * b[1]) / det,
+        (-m[1][0] * b[0] + m[0][0] * b[1]) / det,
+    ])
+}
+
+/// Symmetric halo differential correction using the variational STM.
+pub fn correct_halo_stm(mu: f64, z0: f64, x0: f64, vy0: f64, tolerance: f64) -> Option<([f64; 6], f64, f64)> {
+    let mut x = x0;
+    let mut vy = vy0;
+    for _ in 0..40 {
+        let seed = [x, 0.0, z0, 0.0, vy, 0.0];
+        let (crossing, stm, t_half) = half_period_stm(&seed, mu, 4.0, tolerance)?;
+        let residual = (crossing[3] * crossing[3] + crossing[5] * crossing[5]).sqrt();
+        if residual < 1e-9 {
+            return Some((seed, 2.0 * t_half, residual));
+        }
+        let accel = cr3bp_derivative(&crossing, mu);
+        let vy_cross = crossing[4];
+        let row = |index: usize| -> [f64; 2] {
+            let mut out = [0.0; 2];
+            for (slot, column) in [0usize, 4usize].iter().enumerate() {
+                out[slot] = stm[index][*column] - (accel[index] / vy_cross) * stm[1][*column];
+            }
+            out
+        };
+        let j0 = row(3);
+        let j1 = row(5);
+        let delta = solve2([[j0[0], j0[1]], [j1[0], j1[1]]], [crossing[3], crossing[5]])?;
+        let mut step = 1.0;
+        let mut accepted = false;
+        while step > 1e-4 {
+            let trial_x = x - step * delta[0];
+            let trial_v = vy - step * delta[1];
+            if trial_x > -mu && trial_x < 2.0 && trial_v.abs() < 3.0 {
+                if let Some((trial, _, _)) = half_period_stm(&[trial_x, 0.0, z0, 0.0, trial_v, 0.0], mu, 4.0, tolerance) {
+                    let trial_residual = (trial[3] * trial[3] + trial[5] * trial[5]).sqrt();
+                    if trial_residual < residual {
+                        x = trial_x;
+                        vy = trial_v;
+                        accepted = true;
+                        break;
+                    }
+                }
+            }
+            step *= 0.5;
+        }
+        if !accepted {
+            return None;
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod extreme_astrodynamics_tests {
+    use super::*;
+
+    const MU: f64 = 0.0121505856;
+    const NRHO_SEED: [f64; 2] = [1.0190961989535632, -0.09679466503305346];
+
+    #[test]
+    fn dop853_tableau_is_consistent() {
+        for stage in 1..12 {
+            let sum: f64 = DOP_A[stage].iter().sum();
+            assert!((sum - DOP_C[stage]).abs() < 1e-12, "stage {stage} sum {sum} c {}", DOP_C[stage]);
+        }
+    }
+
+    #[test]
+    fn dop853_converges_at_eighth_order() {
+        // y' = y^2, exact y = 1/(1-t): local error is O(h^9).
+        let f = |_t: f64, y: &[f64]| vec![y[0] * y[0]];
+        let local = |h: f64| {
+            let (next, _, _) = dop853_step(&f, 0.0, &[1.0], h, 1e-15);
+            (next[0] - 1.0 / (1.0 - h)).abs()
+        };
+        let ratio = local(0.1) / local(0.05);
+        assert!(ratio > 300.0 && ratio < 700.0, "ratio {ratio}");
+    }
+
+    #[test]
+    fn jacobi_constant_conserved_below_1e11() {
+        let y0 = [NRHO_SEED[0], 0.0, 0.18, 0.0, NRHO_SEED[1], 0.0];
+        let c0 = jacobi_constant(&y0, MU);
+        let y1 = integrate_dop853(|_t, y| cr3bp_derivative(y, MU), &y0, 0.0, 1.2, 1e-12, 0.02);
+        let c1 = jacobi_constant(&y1, MU);
+        assert!((c1 - c0).abs() < 1e-11, "jacobi drift {}", (c1 - c0).abs());
+    }
+
+    #[test]
+    fn stm_is_symplectic_in_canonical_coordinates() {
+        let state = [NRHO_SEED[0], 0.0, 0.18, 0.0, NRHO_SEED[1], 0.0];
+        let (_, stm) = cr3bp_stm(&state, MU, 0.3, 1e-13, 0.02);
+        let defect = canonical_symplectic_defect(&stm);
+        assert!(defect < 1e-8, "canonical symplectic defect {defect}");
+    }
+
+    #[test]
+    fn halo_differential_correction_converges() {
+        let result = correct_halo_stm(MU, 0.18, NRHO_SEED[0], NRHO_SEED[1], 1e-12);
+        assert!(result.is_some(), "corrector failed");
+        let (state, period, residual) = result.unwrap();
+        assert!(residual < 1e-9, "residual {residual}");
+        assert!(period > 1.0 && period < 2.0, "period {period}");
+        assert!(state[4] < 0.0);
+    }
+
+    #[test]
+    fn cr3bp_stm_matches_finite_difference_jacobian() {
+        let state = [NRHO_SEED[0], 0.0, 0.18, 0.0, NRHO_SEED[1], 0.0];
+        let span = 0.1;
+        let (_, stm) = cr3bp_stm(&state, MU, span, 1e-13, 0.02);
+        let h = 1e-6;
+        for j in 0..6 {
+            let mut plus = state;
+            let mut minus = state;
+            plus[j] += h;
+            minus[j] -= h;
+            let yp = integrate_dop853(|_t, y| cr3bp_derivative(y, MU), &plus, 0.0, span, 1e-13, 0.02);
+            let ym = integrate_dop853(|_t, y| cr3bp_derivative(y, MU), &minus, 0.0, span, 1e-13, 0.02);
+            for i in 0..6 {
+                let numeric = (yp[i] - ym[i]) / (2.0 * h);
+                assert!(
+                    (numeric - stm[i][j]).abs() < 1e-5 * (1.0 + numeric.abs()),
+                    "i {i} j {j} numeric {numeric} stm {}",
+                    stm[i][j]
+                );
+            }
+        }
+    }
+}
