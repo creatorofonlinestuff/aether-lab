@@ -26,6 +26,7 @@ designer, `C` cislunar, `X` crisis drills, `V` vault.
 | `POST /api/py/gnc_copilot` | Python (`api/py/gnc_copilot.py`) | `{ propellantKg, dryMassKg, ispSeconds, requiredDeltaVMs, thermalMarginC, linkMarginDb, batterySoc, clockSeconds }` -> `{ status, margins, patches[{command, rationale}], summary }` |
 | `POST /api/py/nav_filters` | Python (`api/py/nav_filters.py`) | `{ runs, seed, steps, dt, starSigma, gyroNoise, biasRandomWalk }` -> `{ mekNees, ukfNees, mekfConsistent, ukfConsistent, samples }` (Monte Carlo covariance consistency) |
 | `POST /api/py/primer_optimizer` | Python (`api/py/primer_optimizer.py`) | `{ A: number[][], b: number[] }` -> `{ feasible, u[], cost, dual[], support[], residualNorm }` (exact min-L1 impulse solution) |
+| `POST /api/py/formation_gnc` | Python (`api/py/formation_gnc.py`) | `{ mu, a, e, theta, dTheta, qPosition, qVelocity, rControl }` -> `{ state, stm, controlInfluence, gain, dareIterations, dareResidual, lyapunovBefore, lyapunovAfter, stabilizing }` |
 
 Both endpoints are optional at runtime: the client falls back to the
 TypeScript implementation (`src/api/remote.ts` guards with AbortController,
@@ -107,5 +108,12 @@ Vercel CLI auth is separate from app runtime; no secrets are baked in.
   `internal/telemetry/ephemeris.go`, shared golden fixture under
   `internal/telemetry/testdata/`), `src/sim/csrConstellation.ts`,
   `src/lib/telemetry/pcg64.ts` and `src/lib/telemetry/flightRecorder.ts`.
-- Console panels: `NrhoGncPanel`, `TelemetryLinkPanel` (inside `CislunarPanel`
-  tabs) and `AnomalyRecoveryConsole` (inside the drills sheet).
+- Console panels: `NrhoGncPanel`, `TelemetryLinkPanel`, `FormationGncPanel` and
+  `TransferPlannerPanel` (inside `CislunarPanel` tabs) and
+  `AnomalyRecoveryConsole` (inside the drills sheet).
+- Formation GNC: `src/sim/formationGnc.ts` (Tschauner-Hempel STM, DARE/LQR,
+  keep-out ellipsoid) mirrored in `rust-orbital/src/lib.rs` and
+  `api/py/formation_gnc.py`. Cislunar transfer: `src/sim/cislunarTransfer.ts`
+  (universal Lambert seed + CR3BP multiple-shooting correction, porkchop).
+  Dispersion: `src/sim/monteCarloDispersion.ts` with Go parity in
+  `internal/dispersion/montecarlo.go` and a shared golden fixture.

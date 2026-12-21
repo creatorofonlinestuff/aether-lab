@@ -18,6 +18,8 @@ import { HowPopover } from './viz/HowPopover';
 import { Panel } from './Panel';
 import { NrhoGncPanel } from './NrhoGncPanel';
 import { TelemetryLinkPanel } from './TelemetryLinkPanel';
+import { FormationGncPanel } from './FormationGncPanel';
+import { TransferPlannerPanel } from './TransferPlannerPanel';
 
 interface CislunarPanelProps {
   onInsertPatch?: (command: string) => void;
@@ -145,6 +147,8 @@ export function CislunarPanel({ onInsertPatch }: CislunarPanelProps) {
             <TabsList>
               <TabsTrigger value="orbit">ORBIT</TabsTrigger>
               <TabsTrigger value="gnc">GNC</TabsTrigger>
+              <TabsTrigger value="formation">FORMATION</TabsTrigger>
+              <TabsTrigger value="transfer">TRANSFER</TabsTrigger>
               <TabsTrigger value="telemetry">TELEMETRY</TabsTrigger>
             </TabsList>
             <TabsContent value="orbit">
@@ -204,6 +208,12 @@ export function CislunarPanel({ onInsertPatch }: CislunarPanelProps) {
             </TabsContent>
             <TabsContent value="gnc">
               <NrhoGncPanel system={preset.system} preset={preset} orbit={orbit} />
+            </TabsContent>
+            <TabsContent value="formation">
+              <FormationGncPanel />
+            </TabsContent>
+            <TabsContent value="transfer">
+              <TransferPlannerPanel system={preset.system} orbit={orbit} />
             </TabsContent>
             <TabsContent value="telemetry">
               <TelemetryLinkPanel system={preset.system} orbit={orbit} />

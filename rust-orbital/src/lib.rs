@@ -1482,3 +1482,554 @@ mod extreme_astrodynamics_tests {
         }
     }
 }
+
+// =====================================================================
+// Level 4 formation GNC: Tschauner-Hempel STM, DARE LQR, CR3BP transfer
+// =====================================================================
+
+type Mat6 = [[f64; 6]; 6];
+type Vec6 = [f64; 6];
+
+fn mat6_mul(a: &Mat6, b: &Mat6) -> Mat6 {
+    let mut out = [[0.0f64; 6]; 6];
+    for i in 0..6 {
+        for j in 0..6 {
+            let mut sum = 0.0;
+            for k in 0..6 {
+                sum += a[i][k] * b[k][j];
+            }
+            out[i][j] = sum;
+        }
+    }
+    out
+}
+
+fn mat6_transpose(a: &Mat6) -> Mat6 {
+    let mut out = [[0.0f64; 6]; 6];
+    for i in 0..6 {
+        for j in 0..6 {
+            out[i][j] = a[j][i];
+        }
+    }
+    out
+}
+
+fn mat6_add(a: &Mat6, b: &Mat6) -> Mat6 {
+    let mut out = [[0.0f64; 6]; 6];
+    for i in 0..6 {
+        for j in 0..6 {
+            out[i][j] = a[i][j] + b[i][j];
+        }
+    }
+    out
+}
+
+fn mat6_vec(a: &Mat6, v: &Vec6) -> Vec6 {
+    let mut out = [0.0f64; 6];
+    for i in 0..6 {
+        for j in 0..6 {
+            out[i] += a[i][j] * v[j];
+        }
+    }
+    out
+}
+
+fn solve6(a: &Mat6, b: &Vec6) -> Option<Vec6> {
+    let mut m = [[0.0f64; 7]; 6];
+    for i in 0..6 {
+        for j in 0..6 {
+            m[i][j] = a[i][j];
+        }
+        m[i][6] = b[i];
+    }
+    for col in 0..6 {
+        let mut pivot = col;
+        for row in col + 1..6 {
+            if m[row][col].abs() > m[pivot][col].abs() {
+                pivot = row;
+            }
+        }
+        if m[pivot][col].abs() < 1e-18 {
+            return None;
+        }
+        m.swap(col, pivot);
+        let p = m[col][col];
+        for j in col..7 {
+            m[col][j] /= p;
+        }
+        for row in 0..6 {
+            if row == col {
+                continue;
+            }
+            let factor = m[row][col];
+            if factor == 0.0 {
+                continue;
+            }
+            for j in col..7 {
+                m[row][j] -= factor * m[col][j];
+            }
+        }
+    }
+    Some([m[0][6], m[1][6], m[2][6], m[3][6], m[4][6], m[5][6]])
+}
+
+fn solve3(a: [[f64; 3]; 3], b: [f64; 3]) -> Option<[f64; 3]> {
+    let mut m = [[0.0f64; 4]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            m[i][j] = a[i][j];
+        }
+        m[i][3] = b[i];
+    }
+    for col in 0..3 {
+        let mut pivot = col;
+        for row in col + 1..3 {
+            if m[row][col].abs() > m[pivot][col].abs() {
+                pivot = row;
+            }
+        }
+        if m[pivot][col].abs() < 1e-18 {
+            return None;
+        }
+        m.swap(col, pivot);
+        let p = m[col][col];
+        for j in col..4 {
+            m[col][j] /= p;
+        }
+        for row in 0..3 {
+            if row == col {
+                continue;
+            }
+            let factor = m[row][col];
+            for j in col..4 {
+                m[row][j] -= factor * m[col][j];
+            }
+        }
+    }
+    Some([m[0][3], m[1][3], m[2][3]])
+}
+
+fn inv3(a: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
+    let mut columns = [[0.0f64; 3]; 3];
+    for col in 0..3 {
+        let unit = if col == 0 { [1.0, 0.0, 0.0] } else if col == 1 { [0.0, 1.0, 0.0] } else { [0.0, 0.0, 1.0] };
+        let solution = solve3(a, unit)?;
+        columns[col] = solution;
+    }
+    let mut inverse = [[0.0f64; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            inverse[i][j] = columns[j][i];
+        }
+    }
+    Some(inverse)
+}
+
+/// TH Jacobian in true anomaly.
+pub fn th_jacobian(e: f64, theta: f64) -> Mat6 {
+    let r = 1.0 + e * theta.cos();
+    let k = (1.0 - e * e).powi(3) / r.powi(4);
+    let l = -2.0 * e * theta.sin() / r;
+    [
+        [0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+        [1.0 + 2.0 * k, l, 0.0, -l, 2.0, 0.0],
+        [-l, 1.0 - k, 0.0, -2.0, -l, 0.0],
+        [0.0, 0.0, -k, 0.0, 0.0, -l],
+    ]
+}
+
+/// Variational TH system: state(6) + STM(36) + control influence(18).
+fn th_variational(theta: f64, y: &[f64], e: f64, mu: f64, a: f64) -> Vec<f64> {
+    let r = a * (1.0 + e * theta.cos());
+    let p = a * (1.0 - e * e);
+    let theta_dot_sq = mu * p / r.powi(4);
+    let jac = th_jacobian(e, theta);
+    let mut out = Vec::with_capacity(60);
+    let x = [y[0], y[1], y[2], y[3], y[4], y[5]];
+    let jx = mat6_vec(&jac, &x);
+    let flow = [x[3], x[4], x[5], jx[3], jx[4], jx[5]];
+    out.extend_from_slice(&flow);
+    for i in 0..6 {
+        for j in 0..6 {
+            let mut sum = 0.0;
+            for k in 0..6 {
+                sum += jac[i][k] * y[6 + k * 6 + j];
+            }
+            out.push(sum);
+        }
+    }
+    for i in 0..6 {
+        for j in 0..3 {
+            let mut sum = if i >= 3 && i - 3 == j { 1.0 / theta_dot_sq } else { 0.0 };
+            for k in 0..6 {
+                sum += jac[i][k] * y[42 + k * 3 + j];
+            }
+            out.push(sum);
+        }
+    }
+    out
+}
+
+/// TH STM, control influence and final state over [theta0, theta1].
+pub fn th_propagate(mu: f64, a: f64, e: f64, state0: &[f64], theta0: f64, theta1: f64, tolerance: f64, max_step: f64) -> (Vec6, Mat6, [[f64; 3]; 6]) {
+    let mut y0 = vec![0.0f64; 60];
+    for i in 0..6 {
+        y0[i] = state0[i];
+        y0[6 + i * 6 + i] = 1.0;
+    }
+    let final_y = integrate_dop853(|theta, y| th_variational(theta, y, e, mu, a), &y0, theta0, theta1, tolerance, max_step);
+    let mut state = [0.0f64; 6];
+    let mut stm = [[0.0f64; 6]; 6];
+    let mut control = [[0.0f64; 3]; 6];
+    for i in 0..6 {
+        state[i] = final_y[i];
+        for j in 0..6 {
+            stm[i][j] = final_y[6 + i * 6 + j];
+        }
+        for j in 0..3 {
+            control[i][j] = final_y[42 + i * 3 + j];
+        }
+    }
+    (state, stm, control)
+}
+
+/// Solve the DARE by Riccati iteration.
+pub fn solve_dare(a: &Mat6, b: &[[f64; 3]; 6], q: &Mat6, r: &[[f64; 3]; 3], initial: &Mat6, max_iterations: usize, tolerance: f64) -> (Mat6, usize, f64) {
+    let mut p = *initial;
+    let mut iterations = 0;
+    let mut residual = f64::INFINITY;
+    for iteration in 0..max_iterations {
+        iterations = iteration + 1;
+        let bt = {
+            let mut out = [[0.0f64; 6]; 3];
+            for i in 0..3 {
+                for j in 0..6 {
+                    out[i][j] = b[j][i];
+                }
+            }
+            out
+        };
+        let mut btp = [[0.0f64; 6]; 3];
+        for i in 0..3 {
+            for j in 0..6 {
+                let mut sum = 0.0;
+                for k in 0..6 {
+                    sum += bt[i][k] * p[k][j];
+                }
+                btp[i][j] = sum;
+            }
+        }
+        let mut s = *r;
+        for i in 0..3 {
+            for j in 0..3 {
+                for k in 0..6 {
+                    s[i][j] += btp[i][k] * b[k][j];
+                }
+            }
+        }
+        let sinv = match inv3(s) {
+            Some(value) => value,
+            None => break,
+        };
+        let mut btpa = [[0.0f64; 6]; 3];
+        for i in 0..3 {
+            for j in 0..6 {
+                let mut sum = 0.0;
+                for k in 0..6 {
+                    sum += btp[i][k] * a[k][j];
+                }
+                btpa[i][j] = sum;
+            }
+        }
+        let mut k = [[0.0f64; 6]; 3];
+        for i in 0..3 {
+            for j in 0..6 {
+                let mut sum = 0.0;
+                for l in 0..3 {
+                    sum += sinv[i][l] * btpa[l][j];
+                }
+                k[i][j] = sum;
+            }
+        }
+        let mut acl = *a;
+        for i in 0..6 {
+            for j in 0..6 {
+                let mut sum = 0.0;
+                for l in 0..3 {
+                    sum += b[i][l] * k[l][j];
+                }
+                acl[i][j] -= sum;
+            }
+        }
+        let pa = mat6_mul(&p, &acl);
+        let at = mat6_transpose(a);
+        let next = mat6_add(&mat6_mul(&at, &pa), q);
+        residual = 0.0;
+        for i in 0..6 {
+            for j in 0..6 {
+                residual = residual.max((next[i][j] - p[i][j]).abs());
+            }
+        }
+        p = next;
+        if residual < tolerance {
+            break;
+        }
+    }
+    (p, iterations, residual)
+}
+
+/// LQR gain for the TH discrete system, warm-started from `initial_p`.
+pub fn formation_lqr_gain_from(
+    mu: f64,
+    a: f64,
+    e: f64,
+    theta: f64,
+    dtheta: f64,
+    q_pos: f64,
+    q_vel: f64,
+    r_ctrl: f64,
+    initial_p: &Mat6,
+) -> ([[f64; 6]; 3], f64, Mat6) {
+    let (_, stm, control) = th_propagate(mu, a, e, &[0.0; 6], theta, theta + dtheta, 1e-11, dtheta / 8.0);
+    let mut q = [[0.0f64; 6]; 6];
+    for i in 0..6 {
+        q[i][i] = if i < 3 { q_pos } else { q_vel };
+    }
+    let mut r = [[0.0f64; 3]; 3];
+    for i in 0..3 {
+        r[i][i] = r_ctrl;
+    }
+    let (p, _iterations, residual) = solve_dare(&stm, &control, &q, &r, initial_p, 20_000, 1e-13);
+    let bt = {
+        let mut out = [[0.0f64; 6]; 3];
+        for i in 0..3 {
+            for j in 0..6 {
+                out[i][j] = control[j][i];
+            }
+        }
+        out
+    };
+    let mut btp = [[0.0f64; 6]; 3];
+    for i in 0..3 {
+        for j in 0..6 {
+            let mut sum = 0.0;
+            for k in 0..6 {
+                sum += bt[i][k] * p[k][j];
+            }
+            btp[i][j] = sum;
+        }
+    }
+    let mut s = r;
+    for i in 0..3 {
+        for j in 0..3 {
+            for k in 0..6 {
+                s[i][j] += btp[i][k] * control[k][j];
+            }
+        }
+    }
+    let sinv = inv3(s).unwrap_or([[0.0; 3]; 3]);
+    let mut k = [[0.0f64; 6]; 3];
+    for i in 0..3 {
+        for j in 0..6 {
+            let mut sum = 0.0;
+            for l in 0..3 {
+                sum += sinv[i][l] * btp[l][j];
+            }
+            k[i][j] = sum;
+        }
+    }
+    (k, residual, p)
+}
+
+/// LQR gain with a cold start.
+pub fn formation_lqr_gain(mu: f64, a: f64, e: f64, theta: f64, dtheta: f64, q_pos: f64, q_vel: f64, r_ctrl: f64) -> ([[f64; 6]; 3], f64) {
+    let mut q = [[0.0f64; 6]; 6];
+    for i in 0..6 {
+        q[i][i] = if i < 3 { q_pos } else { q_vel };
+    }
+    let (k, residual, _) = formation_lqr_gain_from(mu, a, e, theta, dtheta, q_pos, q_vel, r_ctrl, &q);
+    (k, residual)
+}
+
+/// Closed-loop LQR formation keeping over one orbit.
+pub fn formation_lqr_simulation(mu: f64, a: f64, e: f64, initial: &Vec6, steps: usize, q_pos: f64, q_vel: f64, r_ctrl: f64) -> (f64, f64, f64) {
+    let dtheta = TAU / steps as f64;
+    let mut state = *initial;
+    let initial_range = (initial[0].powi(2) + initial[1].powi(2) + initial[2].powi(2)).sqrt();
+    let mut effort = 0.0f64;
+    let mut residual = 0.0f64;
+    let mut warm = [[0.0f64; 6]; 6];
+    for i in 0..6 {
+        warm[i][i] = if i < 3 { q_pos } else { q_vel };
+    }
+    for step in 0..steps {
+        let theta = step as f64 * dtheta;
+        let (k, res, next_p) = formation_lqr_gain_from(mu, a, e, theta, dtheta, q_pos, q_vel, r_ctrl, &warm);
+        warm = next_p;
+        residual = residual.max(res);
+        let (_, stm, control) = th_propagate(mu, a, e, &state, theta, theta + dtheta, 1e-11, dtheta / 8.0);
+        let mut u = [0.0f64; 3];
+        for i in 0..3 {
+            for j in 0..6 {
+                u[i] -= k[i][j] * state[j];
+            }
+        }
+        effort += (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt();
+        let mut next = [0.0f64; 6];
+        for i in 0..6 {
+            next[i] = control[i][0] * u[0] + control[i][1] * u[1] + control[i][2] * u[2];
+            for j in 0..6 {
+                next[i] += stm[i][j] * state[j];
+            }
+        }
+        state = next;
+    }
+    let final_range = (state[0].powi(2) + state[1].powi(2) + state[2].powi(2)).sqrt();
+    (final_range, initial_range, effort + residual)
+}
+
+/// CR3BP velocity correction that reaches a target position.
+pub fn cr3bp_target_velocity(mu: f64, departure: [f64; 3], velocity0: [f64; 3], target: [f64; 3], tof: f64, tolerance: f64) -> Option<([f64; 3], f64)> {
+    let mut velocity = velocity0;
+    let mut final_error = f64::INFINITY;
+    for _ in 0..12 {
+        let state0 = [departure[0], departure[1], departure[2], velocity[0], velocity[1], velocity[2]];
+        let (end, stm) = cr3bp_stm(&state0, mu, tof, 1e-12, tof / 8.0);
+        let residual = [target[0] - end[0], target[1] - end[1], target[2] - end[2]];
+        final_error = (residual[0].powi(2) + residual[1].powi(2) + residual[2].powi(2)).sqrt();
+        if final_error < tolerance {
+            return Some((velocity, final_error));
+        }
+        let jac = [
+            [stm[0][3], stm[0][4], stm[0][5]],
+            [stm[1][3], stm[1][4], stm[1][5]],
+            [stm[2][3], stm[2][4], stm[2][5]],
+        ];
+        let delta = solve3(jac, residual)?;
+        let magnitude = (delta[0].powi(2) + delta[1].powi(2) + delta[2].powi(2)).sqrt();
+        let mut scale = if magnitude > 0.05 { 0.05 / magnitude } else { 1.0 };
+        let mut accepted = false;
+        while scale > 1e-3 {
+            let candidate = [velocity[0] + delta[0] * scale, velocity[1] + delta[1] * scale, velocity[2] + delta[2] * scale];
+            let state_candidate = [departure[0], departure[1], departure[2], candidate[0], candidate[1], candidate[2]];
+            let end_candidate = integrate_dop853(|_t, y| cr3bp_derivative(y, mu), &state_candidate, 0.0, tof, 1e-11, tof / 8.0);
+            let candidate_error = ((target[0] - end_candidate[0]).powi(2) + (target[1] - end_candidate[1]).powi(2) + (target[2] - end_candidate[2]).powi(2)).sqrt();
+            if candidate_error < final_error {
+                velocity = candidate;
+                accepted = true;
+                break;
+            }
+            scale *= 0.5;
+        }
+        if !accepted {
+            break;
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod formation_tests {
+    use super::*;
+
+    #[test]
+    fn th_stm_reduces_to_cw_on_a_circular_reference() {
+        let stm = {
+            let (_, stm, _) = th_propagate(MU_EARTH, 10000.0, 0.0, &[0.0; 6], 0.0, 1.1, 1e-12, 0.1);
+            stm
+        };
+        let initial = [12.0, -7.0, 4.0, 0.03, -0.02, 0.01];
+        let predicted = mat6_vec(&stm, &initial);
+        let c = 1.1f64.cos();
+        let s = 1.1f64.sin();
+        let cw = [
+            (4.0 - 3.0 * c) * initial[0] + s * initial[3] + 2.0 * (1.0 - c) * initial[4],
+            6.0 * (s - 1.1) * initial[0] + initial[1] + 2.0 * (c - 1.0) * initial[3] + (4.0 * s - 3.0 * 1.1) * initial[4],
+            initial[2] * c + initial[5] * s,
+            3.0 * s * initial[0] + c * initial[3] + 2.0 * s * initial[4],
+            -6.0 * (1.0 - c) * initial[0] - 2.0 * s * initial[3] + (4.0 * c - 3.0) * initial[4],
+            -initial[2] * s + initial[5] * c,
+        ];
+        for i in 0..6 {
+            assert!((predicted[i] - cw[i]).abs() < 1e-7, "component {i}: {} vs {}", predicted[i], cw[i]);
+        }
+    }
+
+    #[test]
+    fn th_stm_matches_finite_differences() {
+        let (mu, a, e) = (MU_EARTH, 10000.0, 0.3);
+        let (_, stm, _) = th_propagate(mu, a, e, &[0.0; 6], 0.4, 1.3, 1e-12, 0.1);
+        let state = [10.0, -5.0, 3.0, 0.02, -0.01, 0.015];
+        let h = 1e-6;
+        for j in 0..6 {
+            let mut plus = state;
+            let mut minus = state;
+            plus[j] += h;
+            minus[j] -= h;
+            let (fp, _, _) = th_propagate(mu, a, e, &plus, 0.4, 1.3, 1e-12, 0.1);
+            let (fm, _, _) = th_propagate(mu, a, e, &minus, 0.4, 1.3, 1e-12, 0.1);
+            for i in 0..6 {
+                let numeric = (fp[i] - fm[i]) / (2.0 * h);
+                assert!((numeric - stm[i][j]).abs() < 1e-5 * (1.0 + numeric.abs()), "i {i} j {j}");
+            }
+        }
+    }
+
+    #[test]
+    fn dare_solution_satisfies_the_riccati_equation() {
+        let (k, residual) = formation_lqr_gain(MU_EARTH, 10000.0, 0.3, 0.0, TAU / 60.0, 1.0, 10.0, 1e-4);
+        assert!(residual < 1e-8, "dare residual {residual}");
+        let (_, stm, control) = th_propagate(MU_EARTH, 10000.0, 0.3, &[0.0; 6], 0.0, TAU / 60.0, 1e-11, TAU / 480.0);
+        // Closed loop A - B K: the gain must be finite and reduce a Lyapunov candidate.
+        let mut q = [[0.0f64; 6]; 6];
+        for i in 0..6 {
+            q[i][i] = if i < 3 { 1.0 } else { 10.0 };
+        }
+        let (_, _, p) = formation_lqr_gain_from(MU_EARTH, 10000.0, 0.3, 0.0, TAU / 60.0, 1.0, 10.0, 1e-4, &q);
+        let mut acl = stm;
+        for i in 0..6 {
+            for j in 0..6 {
+                for l in 0..3 {
+                    acl[i][j] -= control[i][l] * k[l][j];
+                }
+            }
+        }
+        let x = [-40.0, 25.0, -12.0, 0.001, 0.0, 0.0];
+        let before = {
+            let px = mat6_vec(&p, &x);
+            (0..6).map(|i| x[i] * px[i]).sum::<f64>()
+        };
+        let next = mat6_vec(&acl, &x);
+        let after = {
+            let px = mat6_vec(&p, &next);
+            (0..6).map(|i| next[i] * px[i]).sum::<f64>()
+        };
+        assert!(after < before, "Lyapunov candidate grew: {before} -> {after}");
+        let _ = formation_lqr_simulation(MU_EARTH, 10000.0, 0.3, &[-40.0, 25.0, -12.0, 0.0, 0.0, 0.0], 60, 1.0, 10.0, 1e-4);
+    }
+
+    #[test]
+    fn cr3bp_transfer_correction_converges() {
+        let mu = 0.0121505856;
+        let departure = [-mu - 0.0174, 0.0, 0.0];
+        let tof = 0.8;
+        let reference_velocity = [4.45, -9.58, 0.098];
+        let target_state = integrate_dop853(
+            |_t, y| cr3bp_derivative(y, mu),
+            &[departure[0], departure[1], departure[2], reference_velocity[0], reference_velocity[1], reference_velocity[2]],
+            0.0,
+            tof,
+            1e-12,
+            0.05,
+        );
+        let target = [target_state[0], target_state[1], target_state[2]];
+        let perturbed = [reference_velocity[0] * 1.0005, reference_velocity[1] * 0.9995, reference_velocity[2] + 0.0005];
+        let result = cr3bp_target_velocity(mu, departure, perturbed, target, tof, 1e-5);
+        assert!(result.is_some(), "corrector failed");
+        let (velocity, error) = result.unwrap();
+        assert!(error < 1e-5);
+        assert!((velocity[0] - reference_velocity[0]).abs() < 0.2);
+    }
+}
