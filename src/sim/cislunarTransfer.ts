@@ -7,7 +7,7 @@
  * sweep over departure anomaly and time of flight, and Moon-impact screening.
  */
 
-import { solveLambert } from './lambert';
+import { solveLambertMultiRev, type LambertBranch } from './multiRevLambert';
 import { cr3bpRhs, integrateDop853, propagateCr3bpStm, solveLinearSystem } from './cr3bp';
 import type { Vec3 } from './vec';
 
@@ -25,6 +25,9 @@ export interface CislunarTransferRequest {
   targetVelocity: Vec3;
   tofTU: number;
   prograde?: boolean;
+  /** Multi-revolution branch: 0 for a direct transfer, M >= 1 for a loiter. */
+  revolutions?: number;
+  branch?: LambertBranch;
   segments?: number;
   maxIterations?: number;
   tolerance?: number;
@@ -84,7 +87,7 @@ export function inertialStateToRotating(position: Vec3, velocity: Vec3, theta: n
 
 /** Two-body Lambert seed in the rotating frame. */
 export function lambertSeed(
-  request: Pick<CislunarTransferRequest, 'system' | 'departure' | 'target' | 'tofTU' | 'prograde'>,
+  request: Pick<CislunarTransferRequest, 'system' | 'departure' | 'target' | 'tofTU' | 'prograde' | 'revolutions' | 'branch'>,
 ): { departureVelocityRot: Vec3; arrivalVelocityRot: Vec3 } | null {
   const { system, departure, target, tofTU } = request;
   const scale = system.distanceKm;
@@ -102,7 +105,11 @@ export function lambertSeed(
     (targetInertial[2] - earthInertial[2]) * scale,
   ];
   const dt = tofTU * timeScale;
-  const solution = solveLambert(r1, r2, dt, muKm, request.prograde ?? true);
+  const solution = solveLambertMultiRev(r1, r2, dt, muKm, {
+    revolutions: request.revolutions ?? 0,
+    branch: request.branch ?? 'right',
+    prograde: request.prograde ?? true,
+  });
   if (!solution) return null;
   const vScale = scale / timeScale;
   // Earth inertial velocity in the rotating frame is omega x r_earth.
