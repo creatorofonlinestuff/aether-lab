@@ -160,3 +160,18 @@ Vercel CLI auth is separate from app runtime; no secrets are baked in.
   `tests/descentMonteCarlo.test.ts` (100-run adversarial dispersion, >= 98 %)
   and `src/wasm/__tests__/descentKernelWasm.test.ts` (Wasm seed parity +
   end-to-end gate).
+- Multi-planet descent: `src/sim/descentPlanets.ts` (Moon / Mars EDL / Earth
+  VTVL bodies and sites). The atmosphere, drag, wind, aero-moment and grid-fin
+  model lives in `poweredDescent6dof.ts`; atmospheric modes use the drag-aware
+  hoverslam seed plus terminal shooting instead of the vacuum convex SCvx.
+  Tests: `src/sim/__tests__/descentPlanets.test.ts` and
+  `tests/descentMultiPlanetMonteCarlo.test.ts` (150 runs, >= 98 %).
+- Conjunction workbench: `src/sim/conjunction.ts` (Kepler + J2 screening,
+  golden-section TCA, 2D-Gaussian Pc, impulsive avoidance burn) with the
+  `CONJUNCTION` tab in `ConstellationDesigner`. Test:
+  `src/sim/__tests__/conjunction.test.ts`.
+- Edge API solver: `api/descent/solve.ts` (`POST /api/descent/solve`, Node
+  serverless, strict bounded inputs) powers the `EDGE API` engine chip. Test:
+  `api/descent/__tests__/solve.test.ts`. UI documentation lives in
+  `docs/ui/multi-planet-and-conjunction.md` because the Figma MCP is
+  rate-limited on the Starter plan.

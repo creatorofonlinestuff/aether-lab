@@ -12,6 +12,7 @@ import { simulateCascade } from '../sim/kessler';
 import { elementsAtTime, stateFromElements } from '../sim/orbit';
 import type { MissionSat } from '../sim/constellations';
 import { CELESTRAK_GROUPS, fetchCelestrakGroup, type CelestrakGroup, type TleFeedResult } from '../data/celestrak';
+import { applyAvoidanceBurn, pairTca, screenConjunctions, type ConjunctionEvent, type ConjunctionObject } from '../sim/conjunction';
 import type { MissionWorld, Snapshot } from '../sim/world';
 import { Badge } from './ui/badge';
 import { SliderField } from './ui/slider-field';
@@ -47,6 +48,12 @@ export function ConstellationDesigner({ world, snapshot }: ConstellationDesigner
   const [tleGroup, setTleGroup] = useState<CelestrakGroup>('stations');
   const [feed, setFeed] = useState<TleFeedResult | null>(null);
   const [feedLoading, setFeedLoading] = useState(false);
+  const [events, setEvents] = useState<ConjunctionEvent[] | null>(null);
+  const [screening, setScreening] = useState(false);
+  const [selectedEvent, setSelectedEvent] = useState<ConjunctionEvent | null>(null);
+  const [burnDeltaVMps, setBurnDeltaVMps] = useState(2);
+  const [burnDirection, setBurnDirection] = useState<'in-track' | 'radial' | 'cross-track'>('in-track');
+  const [burnResult, setBurnResult] = useState<{ beforeKm: number; afterKm: number; propellantKg: number } | null>(null);
 
   const sats = useMemo(() => buildWalkerConstellation(spec), [spec]);
   const cone = useMemo(() => coverageCone(spec.altitudeKm, minElevation), [spec.altitudeKm, minElevation]);
@@ -65,6 +72,54 @@ export function ConstellationDesigner({ world, snapshot }: ConstellationDesigner
       { fragments: 700, seed: 2027, horizonS: 5400, steps: 54, thresholdKm: 30, leadTimeS: 600 },
     );
   }, [cascadeOn, sats]);
+
+  const conjunctionObjects = useMemo<ConjunctionObject[]>(() => {
+    if (feed && feed.sats.length > 1) {
+      return feed.sats.slice(0, 60).map((tle, index) => ({
+        id: `TLE-${tle.noradId}-${index}`,
+        name: tle.name,
+        orbit: tle.orbit,
+        massKg: 800,
+        ispS: 300,
+      }));
+    }
+    return sats.slice(0, 60).map((sat) => ({ id: sat.id, name: sat.name, orbit: sat.orbit, massKg: sat.massKg, ispS: 300 }));
+  }, [feed, sats]);
+
+  const runScreening = () => {
+    setScreening(true);
+    setBurnResult(null);
+    try {
+      setEvents(
+        screenConjunctions(conjunctionObjects, {
+          horizonS: 5400,
+          samples: 120,
+          thresholdKm: 5,
+          hardBodyKm: 0.01,
+          positionSigmaKm: 0.5,
+        }),
+      );
+    } finally {
+      setScreening(false);
+    }
+  };
+
+  const planBurn = () => {
+    if (!selectedEvent) return;
+    const primary = conjunctionObjects.find((object) => object.id === selectedEvent.primaryId);
+    const secondary = conjunctionObjects.find((object) => object.id === selectedEvent.secondaryId);
+    if (!primary || !secondary) return;
+    const burn = applyAvoidanceBurn(
+      primary.orbit,
+      selectedEvent.tcaS,
+      burnDeltaVMps / 1000,
+      burnDirection,
+      primary.massKg ?? 1200,
+      primary.ispS ?? 300,
+    );
+    const after = pairTca(burn.orbit, secondary.orbit, Math.max(0, selectedEvent.tcaS - 900), selectedEvent.tcaS + 900);
+    setBurnResult({ beforeKm: selectedEvent.missKm, afterKm: after.missKm, propellantKg: burn.propellantKg });
+  };
 
   const patch = (next: Partial<WalkerSpec>) =>
     setSpec((current) => {
@@ -114,6 +169,7 @@ export function ConstellationDesigner({ world, snapshot }: ConstellationDesigner
         <TabsTrigger value="coverage">COVERAGE</TabsTrigger>
         <TabsTrigger value="links">CROSSLINKS</TabsTrigger>
         <TabsTrigger value="cascade">KESSLER</TabsTrigger>
+        <TabsTrigger value="conjunction">CONJUNCTION</TabsTrigger>
       </TabsList>
 
       <TabsContent value="builder">
@@ -311,6 +367,83 @@ export function ConstellationDesigner({ world, snapshot }: ConstellationDesigner
             />
           </div>
         </Panel>
+      </TabsContent>
+
+      <TabsContent value="conjunction">
+        <Panel title="Conjunction Screening" meta={`${conjunctionObjects.length} OBJECTS · ${feed ? feed.source.toUpperCase() : 'WALKER SHELL'}`}>
+          <div className="console-actions">
+            <button className="primary-btn" onClick={runScreening} disabled={screening || conjunctionObjects.length < 2}>
+              <ShieldAlert size={11} /> {screening ? 'SCREENING…' : 'SCREEN 90 MIN · < 5 KM'}
+            </button>
+            <button className="ghost-btn" onClick={() => { setEvents(null); setSelectedEvent(null); setBurnResult(null); }}>CLEAR</button>
+          </div>
+          <div className="hint-note">
+            TWO-STAGE KEPLER + J2 SCREENING · GOLDEN-SECTION TCA · 2D ISOTROPIC GAUSSIAN Pc (σ = 0.5 KM, HBR = 10 M)
+          </div>
+          {events && events.length === 0 && <div className="hint-note">NO CLOSE APPROACHES UNDER 5 KM IN THE NEXT 90 MIN</div>}
+          {events && events.length > 0 && (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>PAIR</TableHead>
+                  <TableHead className="is-num">TCA</TableHead>
+                  <TableHead className="is-num">MISS KM</TableHead>
+                  <TableHead className="is-num">REL KM/S</TableHead>
+                  <TableHead className="is-num">Pc</TableHead>
+                  <TableHead />
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {events.slice(0, 12).map((event, index) => (
+                  <TableRow key={`${event.primaryId}-${event.secondaryId}-${index}`}>
+                    <TableCell className="is-mono">{event.primaryName.slice(0, 10)} / {event.secondaryName.slice(0, 10)}</TableCell>
+                    <TableCell className="is-num">T+{event.tcaS.toFixed(0)}s</TableCell>
+                    <TableCell className="is-num">{event.missKm.toFixed(3)}</TableCell>
+                    <TableCell className="is-num">{event.relativeVelocityKmS.toFixed(2)}</TableCell>
+                    <TableCell className="is-num">{event.probability.toExponential(1)}</TableCell>
+                    <TableCell>
+                      <button className="ghost-btn" onClick={() => { setSelectedEvent(event); setBurnResult(null); }}>PLAN BURN</button>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </Panel>
+
+        {selectedEvent && (
+          <Panel title="Avoidance Burn Planner" meta={`${selectedEvent.primaryName.slice(0, 12)} → ${selectedEvent.secondaryName.slice(0, 12)}`}>
+            <div className="designer-sliders">
+              <SliderField label="Δv" value={burnDeltaVMps} min={0.1} max={20} step={0.1} unit="m/s" onChange={setBurnDeltaVMps} />
+            </div>
+            <div className="site-selector" role="group" aria-label="Burn direction">
+              {(['in-track', 'radial', 'cross-track'] as const).map((direction) => (
+                <button
+                  key={direction}
+                  type="button"
+                  className={`site-chip${burnDirection === direction ? ' active' : ''}`}
+                  onClick={() => setBurnDirection(direction)}
+                >
+                  {direction.toUpperCase()}
+                </button>
+              ))}
+            </div>
+            <div className="console-actions">
+              <button className="primary-btn" onClick={planBurn}>APPLY IMPULSE &amp; RESCREEN PAIR</button>
+            </div>
+            {burnResult && (
+              <div className="stat-grid">
+                <div className="stat-cell"><span className="stat-value">{burnResult.beforeKm.toFixed(3)}</span><span className="stat-label">BEFORE KM</span></div>
+                <div className="stat-cell"><span className="stat-value">{burnResult.afterKm.toFixed(3)}</span><span className="stat-label">AFTER KM</span></div>
+                <div className="stat-cell"><span className="stat-value">{burnResult.propellantKg.toFixed(2)}</span><span className="stat-label">PROP KG</span></div>
+                <div className="stat-cell"><span className="stat-value">{burnDeltaVMps.toFixed(1)}</span><span className="stat-label">Δv M/S</span></div>
+              </div>
+            )}
+            <div className="hint-note">
+              IMPULSE AT TCA · {burnDirection.toUpperCase()} · OSCULATING ELEMENTS REFIT · RESCREEN ±900 S
+            </div>
+          </Panel>
+        )}
       </TabsContent>
     </Tabs>
   );

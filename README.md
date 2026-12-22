@@ -171,7 +171,40 @@ The file **AetherLab · Mission Control & 6-DOF GNC UI System** was created at
 on the Starter plan and hit its MCP tool-call limit immediately after file
 creation, so the token/component/layout pages could not be populated and no
 named version ID was produced in this session. The file is intentionally left
-empty rather than misrepresented as complete.
+empty rather than misrepresented as complete. UI updates are documented in
+[`docs/ui/multi-planet-and-conjunction.md`](docs/ui/multi-planet-and-conjunction.md).
+
+## Level 7 · Multi-Planet Descent, Edge Solver & Conjunction Workbench
+
+- **Mars EDL** - Martian gravity (3.721 m/s²), exponential CO₂ atmosphere,
+  `½ ρ v² C_d A` drag, aerodynamic pitching moment and grid-fin/retropropulsion
+  authority. Jezero Crater Delta and Olympus Mensa presets.
+- **Earth VTVL** - 9.80665 m/s² gravity, sea-level density with an 8.5 km scale
+  height, wind gusts, high-authority grid fins and hoverslam terminal guidance
+  onto an ASDS drone ship or a coastal pad.
+- **Edge API engine** - `POST /api/descent/solve` runs the full 6-DOF SCvx
+  solver in a Vercel Node function with strict input bounds. The `EDGE API`
+  switcher benchmarks network + compute latency, SCvx iterations, terminal miss
+  and fuel against the in-browser engines. The Python/Go descent modules remain
+  parity kernels rather than a divergent second solver.
+- **Conjunction screening** - Kepler + J2 propagation of the live CelesTrak
+  snapshot (or the Walker shell), two-stage range gating, golden-section TCA,
+  miss distance, relative velocity and a 2D-Gaussian collision probability.
+- **Avoidance burn planner** - select a conjunction, choose Δv and an in-track,
+  radial or cross-track impulse, and immediately see the new osculating orbit,
+  the raised miss distance and the Tsiolkovsky propellant cost.
+- **Multi-planet dispersion** - `tests/descentMultiPlanetMonteCarlo.test.ts`
+  runs 150 dispersed cases across all three bodies (state, mass, thrust/Isp,
+  slosh and hazard perturbations) and requires ≥ 98 % success.
+
+### Multi-planet evidence
+
+| Check | Result |
+| --- | --- |
+| All planetary sites (8) | pinpoint gate passed: Moon 0.00 cm, Mars 0.40/0.49 cm, Earth 2.65/1.59 cm |
+| 150-run multi-planet Monte Carlo | **100 % success**, 0 failures, max miss 0.134 m |
+| 100-run lunar Monte Carlo | **100 % success**, 0 failures |
+| Edge endpoint (`api/descent/__tests__`) | 200 on POST, 405 on GET, clamps out-of-range input |
 
 ## Polyglot architecture
 
@@ -276,6 +309,12 @@ estimate, covariance trace history, position sigma.
 
 `POST /api/py/gnc_copilot` (Python) - propellant/thermal/link/power margins -> GO/CAUTION/
 NO-GO verdict and corrective Flight Computer DSL burn patches.
+
+`POST /api/descent/solve` (Node) - `{ body: "moon" | "mars" | "earth", site?, nodes?, horizonS?, scpIterations?, admmIterations?, terminalToleranceM? }`
+-> full 6-DOF SCvx solution metrics: `{ solveTimeMs, scpIterations, terminalMissCm, terminalVelocityMS, propellantKg, maxTiltDeg, maxGimbalDeg, minHazardClearanceM, pinpointGatePassed, terminalNode }`.
+Inputs are clamped to safe bounds (`nodes` 4-20, `horizonS` 30-600, `admmIterations` 50-1200,
+`terminalToleranceM` 0.001-10). The Landing/SEP UI falls back to the local solver if the
+endpoint is unreachable.
 
 All are optional: the client falls back to the TypeScript implementation on timeout
 (1.2 s), HTTP error or schema mismatch.

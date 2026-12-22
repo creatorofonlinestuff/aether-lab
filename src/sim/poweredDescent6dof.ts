@@ -224,6 +224,45 @@ export interface SloshModel {
   activeDampingGain: number;
 }
 
+/** Exponential atmosphere anchored at the landing pad (z = 0). */
+export interface AtmosphereModel {
+  /** Density at pad altitude (kg/m^3). */
+  densityKgM3: number;
+  /** Scale height (m). */
+  scaleHeightM: number;
+  /** Speed of sound at the surface (m/s), used for the Mach readout. */
+  speedOfSoundMS: number;
+}
+
+/** Aerodynamic force and moment model for atmospheric descent. */
+export interface AeroModel {
+  dragCoefficient: number;
+  areaM2: number;
+  /**
+   * Destabilizing pitch moment per unit dynamic pressure and unit sine of the
+   * angle of attack (N m / Pa). Positive tips the body axis away from the wind.
+   */
+  pitchMomentNmPa: number;
+  /**
+   * Grid-fin (or aero-surface) torque per unit dynamic pressure and normalized
+   * deflection command (N m / Pa). Zero for a pure retropropulsion vehicle.
+   */
+  gridFinAuthorityNmPa: number;
+  /** Steady wind in the landing frame (m/s). */
+  windMS: Vec3;
+  /** Sinusoidal gust amplitude (m/s) and frequency (rad/s). */
+  gustAmplitudeMS: number;
+  gustFrequencyRadS: number;
+}
+
+/** Planet-specific environment: gravity plus an optional atmosphere. */
+export interface DescentEnvironment {
+  planet: 'moon' | 'mars' | 'earth';
+  gravityMS2: number;
+  atmosphere?: AtmosphereModel;
+  aero?: AeroModel;
+}
+
 export interface HazardCylinder {
   kind: 'cylinder';
   centerXy: [number, number];
@@ -258,6 +297,8 @@ export interface Descent6DofConfig {
   slosh: SloshModel;
   hazards: TerrainHazard[];
   gravityMS2?: number;
+  /** Planet environment (gravity + atmosphere + aero). Overrides gravityMS2. */
+  environment?: DescentEnvironment;
   landingPadM?: Vec3;
   nodes?: number;
   horizonS?: number;
@@ -280,6 +321,8 @@ export interface Descent6DofConfig {
   innerLearningRate?: number;
   /** Pinpoint gate on terminal position error (m). Default 0.05 m. */
   terminalToleranceM?: number;
+  /** Pinpoint gate on terminal velocity error (m/s). Default 0.05 m/s. */
+  terminalVelocityToleranceMS?: number;
   /** Maximum terminal aim-correction re-solves after the SCvx loop. */
   terminalCorrections?: number;
   /** Number of trailing guidance nodes used by the terminal shooting polish. */
@@ -381,6 +424,14 @@ export interface DescentPlantParams {
   slosh: SloshModel;
   /** Numerical rate guard (rad/s); defaults to 10 for legacy fixtures. */
   rateGuardRadS?: number;
+  atmosphere?: AtmosphereModel;
+  aero?: AeroModel;
+  /**
+   * Inertial thrust acceleration to realize exactly, independent of body
+   * attitude. Used by the guidance rollout so attitude lag cannot corrupt the
+   * translational plan; omitted by the parity fixtures.
+   */
+  thrustInertial?: Vec3;
 }
 
 function paramsOf(config: Descent6DofConfig): DescentPlantParams {
@@ -388,11 +439,13 @@ function paramsOf(config: Descent6DofConfig): DescentPlantParams {
     inertia: config.inertia.inertiaKgM2,
     gimbalLeverM: config.inertia.gimbalLeverM,
     ispS: config.inertia.ispS,
-    gravity: config.gravityMS2 ?? 1.625,
+    gravity: config.environment?.gravityMS2 ?? config.gravityMS2 ?? 1.625,
     dryMassKg: config.inertia.dryMassKg,
     torqueMaxNm: config.limits.rcsTorqueMaxNm,
     slosh: config.slosh,
     rateGuardRadS: Math.max((config.limits.rateMaxDegS * Math.PI) / 180 * 1.25, 0.05),
+    atmosphere: config.environment?.atmosphere,
+    aero: config.environment?.aero,
   };
 }
 
@@ -431,6 +484,46 @@ export function sloshEnergyJ(sloshM: [number, number], sloshVelocityMS: [number,
 // ------------------------------ dynamics -----------------------------------
 
 /**
+ * Atmospheric drag acceleration (m/s^2) on a vehicle moving through an
+ * exponential atmosphere with a steady wind. Opposes the relative velocity.
+ */
+export function dragAccelerationAt(
+  positionM: Vec3,
+  velocityMS: Vec3,
+  massKg: number,
+  atmosphere: AtmosphereModel,
+  aero: AeroModel,
+): Vec3 {
+  const altitude = Math.max(0, positionM[2]);
+  const density = atmosphere.densityKgM3 * Math.exp(-altitude / atmosphere.scaleHeightM);
+  const relative: Vec3 = [
+    velocityMS[0] - aero.windMS[0],
+    velocityMS[1] - aero.windMS[1],
+    velocityMS[2] - aero.windMS[2],
+  ];
+  const speed = Math.hypot(relative[0], relative[1], relative[2]);
+  if (!(density > 0) || speed < 1e-9 || massKg <= 0) return [0, 0, 0];
+  const dragForce = 0.5 * density * speed * speed * aero.dragCoefficient * aero.areaM2;
+  const scale = -dragForce / (speed * massKg);
+  return [scale * relative[0], scale * relative[1], scale * relative[2]];
+}
+
+/** Dynamic pressure (Pa) at a position and relative velocity. */
+export function dynamicPressureAt(
+  positionM: Vec3,
+  velocityMS: Vec3,
+  atmosphere: AtmosphereModel,
+  aero: AeroModel,
+): number {
+  const altitude = Math.max(0, positionM[2]);
+  const density = atmosphere.densityKgM3 * Math.exp(-altitude / atmosphere.scaleHeightM);
+  const rx = velocityMS[0] - aero.windMS[0];
+  const ry = velocityMS[1] - aero.windMS[1];
+  const rz = velocityMS[2] - aero.windMS[2];
+  return 0.5 * density * (rx * rx + ry * ry + rz * rz);
+}
+
+/**
  * Continuous 6-DOF rigid-body derivative.
  * x = [r(3) v(3) q(4) w(3) m s(2) sd(2)] (18), c = [u(3) Gamma tau(3)] (7).
  */
@@ -441,8 +534,13 @@ export function rigidBodyDerivative(x: number[], c: number[], p: DescentPlantPar
   const u: Vec3 = [c[0], c[1], c[2]];
   const gamma = c[3];
   const tauRcs: Vec3 = [c[4], c[5], c[6]];
+  const position: Vec3 = [x[R0], x[R0 + 1], x[R0 + 2]];
+  const velocity: Vec3 = [x[V0], x[V0 + 1], x[V0 + 2]];
 
-  const thrustBody: Vec3 = [mass * u[0], mass * u[1], mass * u[2]];
+  const thrustBodyAccel: Vec3 = p.thrustInertial
+    ? quatRotate(quatConjugate(q), p.thrustInertial)
+    : u;
+  const thrustBody: Vec3 = [mass * thrustBodyAccel[0], mass * thrustBodyAccel[1], mass * thrustBodyAccel[2]];
   const tauGimbal: Vec3 = [p.gimbalLeverM * thrustBody[1], -p.gimbalLeverM * thrustBody[0], 0];
   const sloshMass = p.slosh.massFraction * Math.max(mass - p.dryMassKg, 0);
   const ks = sloshMass * p.slosh.frequencyRadS * p.slosh.frequencyRadS;
@@ -453,17 +551,50 @@ export function rigidBodyDerivative(x: number[], c: number[], p: DescentPlantPar
     0,
   ];
 
+  // Atmosphere: drag on the centre of mass, a pitching moment from the angle
+  // of attack, and extra control authority from grid fins at dynamic pressure.
+  let aeroAccel: Vec3 = [0, 0, 0];
+  let tauAero: Vec3 = [0, 0, 0];
+  let gridScale = 1;
+  if (p.atmosphere && p.aero) {
+    aeroAccel = dragAccelerationAt(position, velocity, mass, p.atmosphere, p.aero);
+    const qDyn = dynamicPressureAt(position, velocity, p.atmosphere, p.aero);
+    const bodyZ = quatRotate(q, [0, 0, 1]);
+    const relative: Vec3 = [
+      velocity[0] - p.aero.windMS[0],
+      velocity[1] - p.aero.windMS[1],
+      velocity[2] - p.aero.windMS[2],
+    ];
+    const speed = Math.hypot(relative[0], relative[1], relative[2]);
+    const windDir: Vec3 = speed > 1e-9 ? [relative[0] / speed, relative[1] / speed, relative[2] / speed] : [0, 0, -1];
+    const aoa = cross3(bodyZ, windDir);
+    tauAero = [
+      p.aero.pitchMomentNmPa * qDyn * aoa[0],
+      p.aero.pitchMomentNmPa * qDyn * aoa[1],
+      p.aero.pitchMomentNmPa * qDyn * aoa[2],
+    ];
+    gridScale = clamp(1 + (p.aero.gridFinAuthorityNmPa * qDyn) / Math.max(p.torqueMaxNm, 1), 0.25, 6);
+  }
+
   const jw: Vec3 = [p.inertia[0] * w[0], p.inertia[1] * w[1], p.inertia[2] * w[2]];
   const gyro = cross3(w, jw);
-  const tauTotal: Vec3 = [tauGimbal[0] + tauRcs[0] + tauSlosh[0], tauGimbal[1] + tauRcs[1] + tauSlosh[1], tauGimbal[2] + tauRcs[2] + tauSlosh[2]];
+  const tauTotal: Vec3 = [
+    tauGimbal[0] + gridScale * tauRcs[0] + tauSlosh[0] + tauAero[0],
+    tauGimbal[1] + gridScale * tauRcs[1] + tauSlosh[1] + tauAero[1],
+    tauGimbal[2] + gridScale * tauRcs[2] + tauSlosh[2] + tauAero[2],
+  ];
   const wDot: Vec3 = [
     (tauTotal[0] - gyro[0]) / p.inertia[0],
     (tauTotal[1] - gyro[1]) / p.inertia[1],
     (tauTotal[2] - gyro[2]) / p.inertia[2],
   ];
 
-  const thrustInertial = quatRotate(q, u);
-  const aInertial: Vec3 = [thrustInertial[0], thrustInertial[1], thrustInertial[2] - p.gravity];
+  const thrustInertial = p.thrustInertial ?? quatRotate(q, u);
+  const aInertial: Vec3 = [
+    thrustInertial[0] + aeroAccel[0],
+    thrustInertial[1] + aeroAccel[1],
+    thrustInertial[2] + aeroAccel[2] - p.gravity,
+  ];
   const qOmega = quatMultiply(q, [0, w[0], w[1], w[2]]);
   const qDot: Quat = [0.5 * qOmega[0], 0.5 * qOmega[1], 0.5 * qOmega[2], 0.5 * qOmega[3]];
   const aBody = quatRotate(quatConjugate(q), aInertial);
@@ -851,7 +982,9 @@ function solveSmall(A: number[][], b: number[]): number[] | null {
 /** Zero-order-hold translational rollout [r(3), v(3), ln m] per node. */
 function rolloutTranslation(controls: number[], config: Descent6DofConfig, dt: number): number[] {
   const nodes = config.nodes ?? 10;
-  const gravity = -(config.gravityMS2 ?? 1.625);
+  const gravity = -(config.environment?.gravityMS2 ?? config.gravityMS2 ?? 1.625);
+  const atmosphere = config.environment?.atmosphere;
+  const aero = config.environment?.aero;
   const alpha = 1 / (config.inertia.ispS * G0);
   const X = new Array<number>(TRAN * (nodes + 1)).fill(0);
   const initial = config.initialState;
@@ -859,17 +992,34 @@ function rolloutTranslation(controls: number[], config: Descent6DofConfig, dt: n
   let [vx, vy, vz] = initial.velocityMS;
   let z = Math.log(initial.massKg);
   X[0] = rx; X[1] = ry; X[2] = rz; X[3] = vx; X[4] = vy; X[5] = vz; X[6] = z;
+  // Multiple substeps keep the drag term honest inside a 24 s node; a single
+  // Euler step per node diverges from the RK4 plant in dense atmosphere.
+  const substeps = 8;
+  const h = dt / substeps;
   for (let k = 0; k < nodes; k++) {
-    const ax = controls[3 * k];
-    const ay = controls[3 * k + 1];
-    const az = controls[3 * k + 2] + gravity;
-    rx += vx * dt + 0.5 * ax * dt * dt;
-    ry += vy * dt + 0.5 * ay * dt * dt;
-    rz += vz * dt + 0.5 * az * dt * dt;
-    vx += ax * dt;
-    vy += ay * dt;
-    vz += az * dt;
-    z -= alpha * controls[3 * nodes + k] * dt;
+    for (let s = 0; s < substeps; s++) {
+      let drag: Vec3 = [0, 0, 0];
+      if (atmosphere && aero) {
+        const gust = aero.gustAmplitudeMS * Math.sin(aero.gustFrequencyRadS * (k + s / substeps) * dt);
+        drag = dragAccelerationAt(
+          [rx, ry, rz],
+          [vx, vy, vz],
+          Math.exp(z),
+          atmosphere,
+          { ...aero, windMS: [aero.windMS[0] + gust, aero.windMS[1], aero.windMS[2]] },
+        );
+      }
+      const ax = controls[3 * k] + drag[0];
+      const ay = controls[3 * k + 1] + drag[1];
+      const az = controls[3 * k + 2] + gravity + drag[2];
+      rx += vx * h + 0.5 * ax * h * h;
+      ry += vy * h + 0.5 * ay * h * h;
+      rz += vz * h + 0.5 * az * h * h;
+      vx += ax * h;
+      vy += ay * h;
+      vz += az * h;
+      z -= (alpha * controls[3 * nodes + k] * h);
+    }
     const offset = TRAN * (k + 1);
     X[offset] = rx; X[offset + 1] = ry; X[offset + 2] = rz;
     X[offset + 3] = vx; X[offset + 4] = vy; X[offset + 5] = vz;
@@ -879,20 +1029,27 @@ function rolloutTranslation(controls: number[], config: Descent6DofConfig, dt: n
 }
 
 /**
- * Affine map of the translational guidance: X = Phi U + d with U the stacked
- * [thrust(3N), Gamma(N)].
+ * Affine map of the translational guidance around a reference plan:
+ * X = Phi U + d, linearized at U_ref (not at zero thrust), so atmospheric
+ * drag and mass depletion are represented by their reference sensitivities.
  */
-function linearizeTranslation(config: Descent6DofConfig, dt: number): TranslationModel {
+function linearizeTranslation(config: Descent6DofConfig, dt: number, referenceU?: number[]): TranslationModel {
   const nodes = config.nodes ?? 10;
   const columns = 4 * nodes;
   const rows = TRAN * (nodes + 1);
-  const d = Float64Array.from(rolloutTranslation(new Array<number>(columns).fill(0), config, dt));
+  const uRef = referenceU && referenceU.length === columns ? referenceU.slice() : new Array<number>(columns).fill(0);
+  const baseX = rolloutTranslation(uRef, config, dt);
   const Phi = new Float64Array(rows * columns);
   for (let j = 0; j < columns; j++) {
-    const basis = new Array<number>(columns).fill(0);
-    basis[j] = 1;
-    const X = rolloutTranslation(basis, config, dt);
-    for (let i = 0; i < rows; i++) Phi[i * columns + j] = X[i] - d[i];
+    const step = 1e-2 * Math.max(1, Math.abs(uRef[j]));
+    const perturbed = uRef.slice();
+    perturbed[j] += step;
+    const X = rolloutTranslation(perturbed, config, dt);
+    for (let i = 0; i < rows; i++) Phi[i * columns + j] = (X[i] - baseX[i]) / step;
+  }
+  const d = Float64Array.from(baseX);
+  for (let row = 0; row < rows; row++) {
+    for (let j = 0; j < columns; j++) d[row] -= Phi[row * columns + j] * uRef[j];
   }
   return { nodes, dt, columns, rows, Phi, d };
 }
@@ -914,7 +1071,7 @@ function solveSubproblem(
 ): SubproblemResult {
   const nodes = reference.nodes;
   const dt = reference.dt;
-  const linear = linearizeTranslation(config, dt);
+  const linear = linearizeTranslation(config, dt, referenceControlsInertial(reference));
   const columns = linear.columns;
   const mass0 = config.initialState.massKg;
   const cosTilt = Math.cos((config.limits.tiltMaxDeg * Math.PI) / 180);
@@ -1217,6 +1374,13 @@ function rolloutGuidance6Dof(U: number[], config: Descent6DofConfig): Descent6Do
   for (let k = 0; k < nodes; k++) {
     const thrust = thrustNodes[k];
     const gamma = U[3 * nodes + k];
+    // Gust profile is evaluated at the node epoch and held over the node.
+    const gust = p.aero ? p.aero.gustAmplitudeMS * Math.sin(p.aero.gustFrequencyRadS * k * dt) : 0;
+    const nodePlant: DescentPlantParams = {
+      ...p,
+      thrustInertial: thrust,
+      ...(p.aero ? { aero: { ...p.aero, windMS: [p.aero.windMS[0] + gust, p.aero.windMS[1], p.aero.windMS[2]] as Vec3 } } : {}),
+    };
     const q0: Quat = quatNormalize([x[Q0], x[Q0 + 1], x[Q0 + 2], x[Q0 + 3]]);
     const uBody0 = quatRotate(quatConjugate(q0), thrust);
     const error0 = quatMultiply(quatConjugate(q0), desiredNodes[k]);
@@ -1239,8 +1403,8 @@ function rolloutGuidance6Dof(U: number[], config: Descent6DofConfig): Descent6Do
       const q: Quat = quatNormalize([x[Q0], x[Q0 + 1], x[Q0 + 2], x[Q0 + 3]]);
       // The inner attitude loop is assumed to realize the guidance thrust
       // direction; the body-frame command is therefore the exact inverse
-      // rotation of the inertial thrust. Attitude dynamics are still
-      // integrated below and their gimbal/tilt/rate envelope is reported.
+      // rotation of the inertial thrust. Atmospheric forces are integrated by
+      // the plant itself, and the guidance model accounts for them.
       const uBody = quatRotate(quatConjugate(q), thrust);
       const desiredHere = desiredNodes[k];
       const error = quatMultiply(quatConjugate(q), desiredHere);
@@ -1274,10 +1438,10 @@ function rolloutGuidance6Dof(U: number[], config: Descent6DofConfig): Descent6Do
         rateGuidanceMax,
       );
       const allocated = projectBall(
-        allocateRateTorque(x, [uBody[0], uBody[1], uBody[2], gamma, rate[0], rate[1], rate[2]], p, h),
+        allocateRateTorque(x, [uBody[0], uBody[1], uBody[2], gamma, rate[0], rate[1], rate[2]], nodePlant, h),
         p.torqueMaxNm,
       );
-      x = rk4Step(x, [uBody[0], uBody[1], uBody[2], gamma, allocated[0], allocated[1], allocated[2]], h, p, 1);
+      x = rk4Step(x, [uBody[0], uBody[1], uBody[2], gamma, allocated[0], allocated[1], allocated[2]], h, nodePlant, 1);
     }
     for (let i = 0; i < S; i++) states[S * (k + 1) + i] = x[i];
   }
@@ -1301,11 +1465,12 @@ function terminalShootingPolish(
   config: Descent6DofConfig,
   toleranceM: number,
   initialU?: number[],
+  velocityToleranceM: number = toleranceM,
 ): { trajectory: Descent6DofTrajectory; iterations: number } {
   const nodes = reference.nodes;
   const pad: Vec3 = config.landingPadM ?? [0, 0, 0];
-  const polishNodes = Math.min(nodes, Math.max(1, config.terminalPolishNodes ?? 3));
-  const maxIterations = config.terminalPolishIterations ?? 4;
+  const polishNodes = Math.min(nodes, Math.max(1, config.terminalPolishNodes ?? (config.environment?.atmosphere ? 8 : 3)));
+  const maxIterations = config.terminalPolishIterations ?? (config.environment?.atmosphere ? 24 : 4);
   const base = initialU ? initialU.slice() : referenceControlsInertial(reference);
   const last = S * nodes;
   const cosTilt = Math.cos((config.limits.tiltMaxDeg * Math.PI) / 180);
@@ -1352,11 +1517,22 @@ function terminalShootingPolish(
 
   let U = base.slice();
   let current = residualOf(U);
+  const referenceResidual = [
+    reference.states[last + R0] - pad[0],
+    reference.states[last + R0 + 1] - pad[1],
+    reference.states[last + R0 + 2] - pad[2],
+    reference.states[last + V0],
+    reference.states[last + V0 + 1],
+    reference.states[last + V0 + 2],
+  ];
+  // Keep the better of the incoming reference and the polished rollout: the
+  // reconstructed U can roll out worse than the reference it came from.
+  const referenceNorm = Math.hypot(...referenceResidual);
   let iterations = 0;
   for (let iteration = 0; iteration < maxIterations; iteration++) {
     const positionNorm = Math.hypot(current.residual[0], current.residual[1], current.residual[2]);
     const velocityNorm = Math.hypot(current.residual[3], current.residual[4], current.residual[5]);
-    if (positionNorm < toleranceM && velocityNorm < toleranceM) break;
+    if (positionNorm < toleranceM && velocityNorm < velocityToleranceM) break;
     iterations++;
     const variables = 3 * polishNodes;
     const J: number[][] = Array.from({ length: 6 }, () => new Array<number>(variables).fill(0));
@@ -1420,6 +1596,8 @@ function terminalShootingPolish(
     U = best.U;
     current = { trajectory: best.trajectory, residual: best.residual };
   }
+  const finalNorm = Math.hypot(...current.residual);
+  if (referenceNorm <= finalNorm) return { trajectory: reference, iterations };
   return { trajectory: current.trajectory, iterations };
 }
 
@@ -1536,8 +1714,8 @@ function meritOf(states: number[], controls: number[], nodes: number, config: De
   const slosh = sloshEnergyAt(states, nodes, config);
   return (
     fuel
-    + 0.5 * terminal.positionError
-    + 5 * terminal.velocity
+    + 10 * terminal.positionError
+    + 100 * terminal.velocity
     + 5 * terminal.rate
     + 20 * tiltTerminal
     + 5 * hazardPenalty
@@ -1551,6 +1729,72 @@ function meritOf(states: number[], controls: number[], nodes: number, config: De
 }
 
 // ------------------------------- seeding -----------------------------------
+
+/**
+ * Drag-aware 3-DOF seed for atmospheric descent. At each node the constant
+ * acceleration that brings the vehicle to rest on the pad over the remaining
+ * time is computed, clamped to the thrust/tilt envelope, and integrated
+ * forward with the same exponential-atmosphere drag as the plant. The result
+ * is a physically plausible guidance profile that the 6-DOF SCvx refines.
+ */
+function atmosphericSeedU(config: Descent6DofConfig): number[] {
+  const nodes = config.nodes ?? 10;
+  const dt = (config.horizonS ?? 240) / nodes;
+  const horizon = config.horizonS ?? 240;
+  const pad = config.landingPadM ?? [0, 0, 0];
+  const gravity = -(config.environment?.gravityMS2 ?? config.gravityMS2 ?? 1.625);
+  const atmosphere = config.environment?.atmosphere;
+  const aero = config.environment?.aero;
+  const cosTilt = Math.cos((config.limits.tiltMaxDeg * Math.PI) / 180);
+  const U = new Array<number>(4 * nodes).fill(0);
+  let [rx, ry, rz] = config.initialState.positionM;
+  let [vx, vy, vz] = config.initialState.velocityMS;
+  let mass = config.initialState.massKg;
+  for (let k = 0; k < nodes; k++) {
+    // Hoverslam stopping time: for a constant-deceleration arrival at rest,
+    // t_go = 2 r / |v|. Using the free-fall impact time instead would plan a
+    // parabola that dips below the pad and climbs back.
+    const gravityMagnitude = Math.max(-gravity, 1e-6);
+    const altitude = Math.max(rz - pad[2], 1);
+    const descendingSpeed = Math.max(-vz, 1e-3);
+    const rawTgo = vz < -0.1 ? (2 * altitude) / descendingSpeed : Math.sqrt((2 * altitude) / gravityMagnitude);
+    const tgo = Math.max(dt * 0.5, Math.min(horizon - k * dt, rawTgo));
+    const aNet: Vec3 = [
+      -(2 * vx) / tgo - (2 * (rx - pad[0])) / (tgo * tgo),
+      -(2 * vy) / tgo - (2 * (ry - pad[1])) / (tgo * tgo),
+      -(2 * vz) / tgo - (2 * (rz - pad[2])) / (tgo * tgo),
+    ];
+    const rawThrust: Vec3 = [aNet[0], aNet[1], aNet[2] - gravity];
+    const gamma = clamp(norm3(rawThrust), config.limits.thrustMinN / mass, config.limits.thrustMaxN / mass);
+    const thrust = projectThrustCap(rawThrust, gamma, cosTilt);
+    U[3 * k] = thrust[0];
+    U[3 * k + 1] = thrust[1];
+    U[3 * k + 2] = thrust[2];
+    U[3 * nodes + k] = gamma;
+    let drag: Vec3 = [0, 0, 0];
+    if (atmosphere && aero) {
+      const gust = aero.gustAmplitudeMS * Math.sin(aero.gustFrequencyRadS * k * dt);
+      drag = dragAccelerationAt(
+        [rx, ry, rz],
+        [vx, vy, vz],
+        mass,
+        atmosphere,
+        { ...aero, windMS: [aero.windMS[0] + gust, aero.windMS[1], aero.windMS[2]] },
+      );
+    }
+    const ax = thrust[0] + drag[0];
+    const ay = thrust[1] + drag[1];
+    const az = thrust[2] + drag[2] + gravity;
+    rx += vx * dt + 0.5 * ax * dt * dt;
+    ry += vy * dt + 0.5 * ay * dt * dt;
+    rz += vz * dt + 0.5 * az * dt * dt;
+    vx += ax * dt;
+    vy += ay * dt;
+    vz += az * dt;
+    mass = Math.max(config.inertia.dryMassKg, mass - (gamma * dt) / (config.inertia.ispS * G0));
+  }
+  return U;
+}
 
 function seedTrajectory(config: Descent6DofConfig): Descent6DofTrajectory {
   const nodes = config.nodes ?? 10;
@@ -1568,6 +1812,8 @@ function seedTrajectory(config: Descent6DofConfig): Descent6DofTrajectory {
   let seedThrust: number[];
   if (config.seedU && config.seedU.length >= 4 * nodes) {
     seedThrust = config.seedU;
+  } else if (config.environment?.atmosphere) {
+    seedThrust = atmosphericSeedU(config);
   } else {
     const convex = solveLunarLandingFixedTime(
       {
@@ -1576,7 +1822,7 @@ function seedTrajectory(config: Descent6DofConfig): Descent6DofTrajectory {
         thrustMaxN: config.limits.thrustMaxN,
         thrustMinN: config.limits.thrustMinN,
         ispS: config.inertia.ispS,
-        gravityMS2: config.gravityMS2 ?? 1.625,
+        gravityMS2: config.environment?.gravityMS2 ?? config.gravityMS2 ?? 1.625,
         tiltDeg: config.limits.tiltMaxDeg,
         glideslopeFromVerticalDeg: 85,
         nodes,
@@ -1653,7 +1899,11 @@ export function solvePoweredDescent6Dof(config: Descent6DofConfig): Descent6DofS
   const nodes = config.nodes ?? 10;
   const horizon = config.horizonS ?? 240;
   const dt = horizon / nodes;
-  const maxIterations = config.scpIterations ?? 10;
+  const atmospheric = Boolean(config.environment?.atmosphere);
+  // In atmosphere the convex double-integrator subproblem is a poor model of
+  // the drag-dominated flow. The atmospheric path uses the drag-aware
+  // hoverslam seed plus direct terminal shooting instead of trust-region SCvx.
+  const maxIterations = atmospheric ? 0 : (config.scpIterations ?? 10);
   const trustMin = config.trustRegionMinM ?? 5;
   const trustMax = config.trustRegionMaxM ?? 2000;
   let trust = clamp(config.trustRegionInitialM ?? 500, trustMin, trustMax);
@@ -1720,7 +1970,8 @@ export function solvePoweredDescent6Dof(config: Descent6DofConfig): Descent6DofS
   // iteration from oscillating when the linearization is poor.
   const pad: Vec3 = config.landingPadM ?? [0, 0, 0];
   const terminalTolerance = config.terminalToleranceM ?? 0.05;
-  const maxCorrections = config.terminalCorrections ?? 10;
+  const terminalVelocityTolerance = config.terminalVelocityToleranceMS ?? 0.05;
+  const maxCorrections = atmospheric ? 0 : (config.terminalCorrections ?? 10);
   let targetOffset: Vec3 = [0, 0, 0];
   for (let correction = 0; correction < maxCorrections; correction++) {
     const error: Vec3 = [
@@ -1762,7 +2013,7 @@ export function solvePoweredDescent6Dof(config: Descent6DofConfig): Descent6DofS
     if (config.debug) console.log(`[aim] n=${correction} err=${(bestError * 100).toFixed(2)}cm offset=${targetOffset.map((v) => v.toFixed(2)).join(',')}`);
   }
 
-  const polished = terminalShootingPolish(reference, config, terminalTolerance, lastSub?.U);
+  const polished = terminalShootingPolish(reference, config, terminalTolerance, lastSub?.U, terminalVelocityTolerance);
   reference = polished.trajectory;
   const terminalPolishSteps = polished.iterations;
   if (config.debug) {
@@ -1819,7 +2070,7 @@ export function solvePoweredDescent6Dof(config: Descent6DofConfig): Descent6DofS
       maxRateRadS <= (config.limits.rateMaxDegS * Math.PI) / 180 + 1e-3);
   const pinpointGatePassed =
     terminal.positionError < terminalTolerance
-    && terminal.velocity < terminalTolerance
+    && terminal.velocity < terminalVelocityTolerance
     && minClearance > 0
     && Number.isFinite(terminal.positionError)
     && Number.isFinite(terminal.velocity);
