@@ -3027,6 +3027,53 @@ pub fn solve_lunar_landing_fixed_time(config: &LunarLandingConfig, time_of_fligh
     }
 }
 
+/// Solve the fixed-time lunar landing seed and copy the guidance `U` (4N) and
+/// state `X` (7(N+1)) into caller-allocated buffers.
+///
+/// `params` layout (18 doubles):
+/// `[px, py, pz, vx, vy, vz, mass, dryMass, thrustMax, thrustMin, isp,
+///   gravity, glideslopeDeg, tiltDeg, nodes, admmIterations, rhoControl,
+///   rhoPosition]`.
+/// Returns 1 on success and 0 on a null pointer or invalid node count.
+#[no_mangle]
+pub extern "C" fn aether_solve_lunar_landing(
+    params: *const f64,
+    time_of_flight_s: f64,
+    u_out: *mut f64,
+    x_out: *mut f64,
+) -> u32 {
+    if params.is_null() || u_out.is_null() || x_out.is_null() || !time_of_flight_s.is_finite() || time_of_flight_s <= 0.0 {
+        return 0;
+    }
+    let p = unsafe { std::slice::from_raw_parts(params, 18) };
+    let nodes = (p[14] as usize).clamp(2, 512);
+    let config = LunarLandingConfig {
+        position_m: [p[0], p[1], p[2]],
+        velocity_ms: [p[3], p[4], p[5]],
+        mass_kg: p[6],
+        dry_mass_kg: p[7],
+        thrust_max_n: p[8],
+        thrust_min_n: p[9],
+        isp_s: p[10],
+        gravity_ms2: p[11],
+        glideslope_from_vertical_deg: p[12],
+        tilt_deg: p[13],
+        nodes,
+        admm_iterations: (p[15] as usize).clamp(1, 20000),
+        rho_control: p[16],
+        rho_position: p[17],
+    };
+    let result = solve_lunar_landing_fixed_time(&config, time_of_flight_s);
+    if result.u.len() < 4 * nodes || result.x.len() < 7 * (nodes + 1) {
+        return 0;
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(result.u.as_ptr(), u_out, 4 * nodes);
+        std::ptr::copy_nonoverlapping(result.x.as_ptr(), x_out, 7 * (nodes + 1));
+    }
+    1
+}
+
 #[cfg(test)]
 mod formation_tests {
     use super::*;

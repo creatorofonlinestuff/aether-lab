@@ -10,6 +10,8 @@ import {
 } from '../sim/constellationDesigner';
 import { simulateCascade } from '../sim/kessler';
 import { elementsAtTime, stateFromElements } from '../sim/orbit';
+import type { MissionSat } from '../sim/constellations';
+import { CELESTRAK_GROUPS, fetchCelestrakGroup, type CelestrakGroup, type TleFeedResult } from '../data/celestrak';
 import type { MissionWorld, Snapshot } from '../sim/world';
 import { Badge } from './ui/badge';
 import { SliderField } from './ui/slider-field';
@@ -42,6 +44,9 @@ export function ConstellationDesigner({ world, snapshot }: ConstellationDesigner
   const [maxRange, setMaxRange] = useState(4200);
   const [cascadeOn, setCascadeOn] = useState(snapshot.kesslerCascade);
   const [loaded, setLoaded] = useState(false);
+  const [tleGroup, setTleGroup] = useState<CelestrakGroup>('stations');
+  const [feed, setFeed] = useState<TleFeedResult | null>(null);
+  const [feedLoading, setFeedLoading] = useState(false);
 
   const sats = useMemo(() => buildWalkerConstellation(spec), [spec]);
   const cone = useMemo(() => coverageCone(spec.altitudeKm, minElevation), [spec.altitudeKm, minElevation]);
@@ -77,6 +82,29 @@ export function ConstellationDesigner({ world, snapshot }: ConstellationDesigner
     world.loadConstellation(sats, walkerNotation(spec));
     setLoaded(true);
     window.setTimeout(() => setLoaded(false), 1600);
+  };
+
+  const loadTleFeed = async () => {
+    setFeedLoading(true);
+    try {
+      setFeed(await fetchCelestrakGroup(tleGroup));
+    } finally {
+      setFeedLoading(false);
+    }
+  };
+
+  const loadTleIntoScene = () => {
+    if (!feed || feed.sats.length === 0) return;
+    const liveSats: MissionSat[] = feed.sats.slice(0, 80).map((tle, index) => ({
+      id: `TLE-${tle.noradId}-${index}`,
+      name: tle.name,
+      kind: 'leo',
+      color: feed.source === 'live' ? '#62d9ef' : '#f5b453',
+      orbit: tle.orbit,
+      massKg: 800,
+      alive: true,
+    }));
+    world.loadConstellation(liveSats, `CELESTRAK ${feed.group.toUpperCase()} · ${feed.source.toUpperCase()}`);
   };
 
   return (
@@ -125,6 +153,40 @@ export function ConstellationDesigner({ world, snapshot }: ConstellationDesigner
                 'Altitude fixes the semi-major axis a = R + h and the period 2pi sqrt(a^3/mu).',
               ]}
             />
+          </div>
+        </Panel>
+
+        <Panel title="CelesTrak GP Feed" meta={feed ? `${feed.source.toUpperCase()} · ${feed.sats.length} TLE` : 'LIVE / CACHED'}>
+          <div className="site-selector" role="group" aria-label="CelesTrak satellite group">
+            {CELESTRAK_GROUPS.map((group) => (
+              <button
+                key={group}
+                type="button"
+                className={`site-chip${tleGroup === group ? ' active' : ''}`}
+                onClick={() => setTleGroup(group)}
+              >
+                {group.toUpperCase()}
+              </button>
+            ))}
+          </div>
+          <div className="stat-grid">
+            <div className="stat-cell"><span className="stat-value">{feed ? feed.sats.length : '--'}</span><span className="stat-label">TLE OBJECTS</span></div>
+            <div className="stat-cell"><span className="stat-value">{feed ? feed.source.toUpperCase() : 'IDLE'}</span><span className="stat-label">SOURCE</span></div>
+            <div className="stat-cell"><span className="stat-value">{feed ? new Date(feed.fetchedAt).toLocaleTimeString() : '--'}</span><span className="stat-label">FETCHED</span></div>
+          </div>
+          {feed?.error && (
+            <div className="hint-note">LIVE FEED UNAVAILABLE ({feed.error}) · CACHED SNAPSHOT IN USE</div>
+          )}
+          <div className="console-actions">
+            <button className="primary-btn" onClick={() => void loadTleFeed()} disabled={feedLoading}>
+              <RefreshCw size={11} /> {feedLoading ? 'FETCHING…' : 'FETCH GP FEED'}
+            </button>
+            <button className="ghost-btn" onClick={loadTleIntoScene} disabled={!feed}>
+              <Satellite size={11} /> LOAD INTO SCENE
+            </button>
+          </div>
+          <div className="hint-note">
+            CELESTRAK.ORG GP TLE → MEAN ELEMENTS → MISSION SHELL · CORS/OFFLINE FALLS BACK TO THE CACHED SNAPSHOT
           </div>
         </Panel>
       </TabsContent>

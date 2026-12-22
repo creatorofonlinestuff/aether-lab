@@ -146,6 +146,17 @@ Vercel CLI auth is separate from app runtime; no secrets are baked in.
   `internal/dispersion/montecarlo.go` and a shared golden fixture.
 - 6-DOF descent: `src/sim/poweredDescent6dof.ts` (dual-quaternion pose algebra,
   Euler rigid body with gimbal/RCS/slosh torques, hazard keep-out map,
-  trust-region SCvx). Parity kernels: `api/py/descent_6dof.py`,
-  `rust-orbital/src/lib.rs` and `internal/descent6dof/` against
-  `shared/descent6dof-vectors.json`. UI card in `LandingSepPanel`.
+  trust-region SCvx, terminal shooting polish and the < 5 cm pinpoint gate).
+  Parity kernels: `api/py/descent_6dof.py`, `rust-orbital/src/lib.rs` and
+  `internal/descent6dof/` against `shared/descent6dof-vectors.json`.
+  UI card in `LandingSepPanel` with `Descent3DView` (Three.js DEM, hazards,
+  attitude, plume, RCS, slosh, timeline scrubber).
+- Pinpoint presets and feeds: `src/sim/lunarSites.ts` (LOLA site presets with
+  SPICE DE440 gravity), `src/data/celestrak.ts` (live GP TLE + cached fallback)
+  and `src/wasm/orbitalKernel.ts` (`aether_solve_lunar_landing` Rust/Wasm seed,
+  engine switcher in the landing card).
+- Pinpoint verification: `src/sim/__tests__/descentFixture.ts` (shared preset),
+  `src/sim/__tests__/descentPresets.test.ts` (every site/preset < 5 cm),
+  `tests/descentMonteCarlo.test.ts` (100-run adversarial dispersion, >= 98 %)
+  and `src/wasm/__tests__/descentKernelWasm.test.ts` (Wasm seed parity +
+  end-to-end gate).

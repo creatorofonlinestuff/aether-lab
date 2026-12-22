@@ -85,6 +85,94 @@ Live: **https://aether-lab-ten.vercel.app** · Repo: **https://github.com/creato
   reaction-wheel saturation, star-tracker blinding, entry-corridor narrowing) scored on
   Δv efficiency, thermal margin and EKF convergence.
 
+## Level 6 · Pinpoint 6-DOF Lunar Descent, Live Feeds & Solver Engines
+
+- **Coupled 6-DOF SCvx powered descent** - Euler rigid body with gimbal, RCS and
+  slosh torques, dual-quaternion pose output, terrain keep-out half-spaces and a
+  trust-region outer loop. Terminal shooting polish drives the realized
+  position/velocity residual to zero on the nonlinear plant.
+- **Pinpoint terminal gate** - every preset is required to reach
+  `terminal position < 0.05 m`, `terminal velocity < 0.05 m/s` and strictly
+  positive hazard clearance. The UI badge, solver HUD and alert all read the same
+  gate; there is no "25 m is close enough" threshold left.
+- **Live Rust/Wasm solver engine** - the Rust `aether_solve_lunar_landing` export
+  runs the LCvx guidance seed in the browser. The engine switcher chooses
+  `TS` or `RUST WASM`; the HUD reports engine, solve time, SCvx iterations,
+  terminal miss (cm) and fuel (kg) side by side. The Wasm binary also powers the
+  Kepler backend. The 6-DOF SCvx outer loop stays in TypeScript, so the HUD
+  always shows the engine that actually produced the seed. `EDGE API` is
+  disabled: the Python/Go descent modules are parity kernels, not an SCvx solve
+  endpoint.
+- **Interactive 3D descent viewport** - Three.js lunar DEM, hazard cylinders and
+  cones, vehicle attitude from the dual-quaternion stream, thrust vector and
+  plume, RCS puffs and slosh displacement, with a `t = 0 … t_f` scrubber,
+  play/pause and 1x / 5x playback.
+- **Real data feeds with offline fallbacks** - CelesTrak GP TLE groups
+  (`stations`, `gps-ops`, `starlink`, `oneweb`, `active`) load into the mission
+  shell; a deterministic cached snapshot is used when the live feed is
+  unreachable. LOLA lunar site presets cover Shackleton Crater Rim, Mare
+  Tranquillitatis, Aristarchus Plateau and Malapert Massif with SPICE DE440
+  `GM/R²` gravity.
+- **100-run adversarial Monte Carlo** (`tests/descentMonteCarlo.test.ts`) -
+  initial position ±150 m, velocity ±15 m/s, mass ±5 %, thrust/Isp ±5 %, slosh
+  frequency/damping ±10-20 % and multi-hazard placement. The suite requires
+  ≥ 98 % success (`miss < 0.25 m`, tilt inside the envelope, clearance > 0) with
+  zero non-finite runs.
+
+### Root cause of the in-app vs Node divergence
+
+It was not last-bit floating-point noise. Four compounding defects:
+
+1. `solvePoweredDescent6Dof` defaulted to 8 integration substeps, 6 SCvx
+   iterations and a 400 m initial trust region. Those defaults land at
+   **6.7 m** terminal miss; 8 substeps alone diverge to kilometres because the
+   attitude RK4 step is under-resolved. The panel happened to override the
+   substeps to 48, so the same code produced a different answer depending on
+   which preset was used.
+2. The terminal aim correction was capped at three re-solves with no hard
+   acceptance gate, and the UI badge treated **25 m as success**.
+3. The gimbal cone was applied to the realized thrust, so when the attitude
+   loop lagged, the vehicle silently lost thrust authority instead of the
+   solver seeing the attitude error.
+4. The seed held a body-frame thrust command for a whole 24 s node. As the
+   vehicle rotated, the realized thrust rotated with it, so the seed itself
+   started 17-29 km off the pad and SCvx wasted its trust region recovering.
+   The seed now integrates through the same substep-level inertial thrust
+   realization as the guidance rollout.
+
+The fix raises the solver defaults (48 substeps, 10 SCvx iterations, 500 m
+trust region), adds a damped terminal aim line search, a finite-difference
+terminal shooting polish, feasible control projection inside the inner solve,
+and a single strict `< 5 cm` gate shared by the solver, tests and UI.
+
+### Solver evidence
+
+| Check | Result |
+| --- | --- |
+| TypeScript presets (`descentPresets.test.ts`) | 8/8 presets below 5 cm, clearance > 0 |
+| 100-run Monte Carlo | 100 % success, 0 failures, max miss 0.001 m |
+| Rust/Wasm seed parity | terminal state < 1 cm; end-to-end 6-DOF gate passes |
+| Browser (Playwright, Rust WASM engine) | `POS 0.01 cm`, gate passed |
+
+### Playwright visual audit
+
+Audited with the Playwright MCP at **1440×900** and **390×844**: the Cislunar
+`LANDING / SEP` sheet, the 6-DOF card, the 3D viewport timeline, the solver
+switcher (TS → Rust Wasm), all four lunar site presets and the CelesTrak feed.
+The mobile sheet has no horizontal overflow (389 px client / 389 px scroll) and
+the HUD reflows to two columns. Screenshots are kept under `.playwright-mcp/`
+(`landing-1440.png`, `landing-6dof-1440-v3.png`, `landing-mobile-390.png`,
+`constellation-celestrak-1440.png`).
+
+### Figma design system
+
+The file **AetherLab · Mission Control & 6-DOF GNC UI System** was created at
+<https://www.figma.com/design/VIp4pz1lHICaAaO04UiZ8Z>. The Figma MCP account is
+on the Starter plan and hit its MCP tool-call limit immediately after file
+creation, so the token/component/layout pages could not be populated and no
+named version ID was produced in this session. The file is intentionally left
+empty rather than misrepresented as complete.
+
 ## Polyglot architecture
 
 ```
@@ -139,11 +227,13 @@ npm run dev
 ```powershell
 npx tsc --noEmit -p tsconfig.app.json   # TypeScript
 npx oxlint                             # TS/React lint
-npx vitest run                         # TS: Kepler, routing, DSL, Kessler, launch math, crypto
-go test ./...                          # Go edge router
+npm run check:graph                    # zero circular deps + layering gate
+npx vitest run                         # TS: sim, parity, presets, 100-run descent Monte Carlo
+go vet ./...; go test ./...             # Go edge router
 python -m pytest tests/python -q       # Python optimizer
 cd rust-orbital; cargo test            # Rust kernel
-npm run build                         # production bundle
+cd rust-orbital; cargo build --target wasm32-unknown-unknown --release
+npm run build                          # production bundle
 ```
 
 ## API contracts

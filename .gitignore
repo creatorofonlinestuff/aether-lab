@@ -36,3 +36,9 @@ rust-orbital/target/
 # Keep the environment template tracked
 !.env.example
 
+# Playwright MCP artifacts
+.playwright-mcp/
+
+
+# Playwright MCP artifacts
+.playwright-mcp/

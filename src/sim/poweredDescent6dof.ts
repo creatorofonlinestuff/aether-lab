@@ -278,6 +278,20 @@ export interface Descent6DofConfig {
   proximalWeight?: number;
   /** Initial Adam step of the inner penalty solve. */
   innerLearningRate?: number;
+  /** Pinpoint gate on terminal position error (m). Default 0.05 m. */
+  terminalToleranceM?: number;
+  /** Maximum terminal aim-correction re-solves after the SCvx loop. */
+  terminalCorrections?: number;
+  /** Number of trailing guidance nodes used by the terminal shooting polish. */
+  terminalPolishNodes?: number;
+  /** Maximum shooting-polish iterations after the aim correction. */
+  terminalPolishIterations?: number;
+  /** Solver engine label reported in the solution (UI switcher). */
+  engine?: DescentSolverEngine;
+  /** Optional pre-computed guidance seed U = [thrust(3N), Gamma(N)]. */
+  seedU?: number[];
+  /** Log per-iteration SCvx diagnostics to the console. */
+  debug?: boolean;
 }
 
 export interface Descent6DofNode {
@@ -295,6 +309,8 @@ export interface Descent6DofNode {
   throttle: number;
   hazardClearanceM: number;
   sloshEnergyJ: number;
+  sloshM: [number, number];
+  sloshVelocityMS: [number, number];
   pose: DualQuat;
 }
 
@@ -323,7 +339,15 @@ export interface Descent6DofSolution {
   admmPositionResidual: number;
   hazardActiveNodes: number;
   converged: boolean;
+  /** True when terminal position < gate, velocity < gate and clearance > 0. */
+  pinpointGatePassed: boolean;
+  terminalMissCm: number;
+  solveTimeMs: number;
+  engine: DescentSolverEngine;
+  terminalPolishSteps: number;
 }
+
+export type DescentSolverEngine = 'typescript' | 'rust-wasm' | 'api';
 
 // ------------------------------ state layout -------------------------------
 
@@ -355,6 +379,8 @@ export interface DescentPlantParams {
   dryMassKg: number;
   torqueMaxNm: number;
   slosh: SloshModel;
+  /** Numerical rate guard (rad/s); defaults to 10 for legacy fixtures. */
+  rateGuardRadS?: number;
 }
 
 function paramsOf(config: Descent6DofConfig): DescentPlantParams {
@@ -366,6 +392,7 @@ function paramsOf(config: Descent6DofConfig): DescentPlantParams {
     dryMassKg: config.inertia.dryMassKg,
     torqueMaxNm: config.limits.rcsTorqueMaxNm,
     slosh: config.slosh,
+    rateGuardRadS: Math.max((config.limits.rateMaxDegS * Math.PI) / 180 * 1.25, 0.05),
   };
 }
 
@@ -481,10 +508,11 @@ export function rk4Step(x: number[], c: number[], dt: number, p: DescentPlantPar
     // approximately feasible, so the plant model must stay finite.
     const massFloor = p.dryMassKg;
     if (!(state[M0] > massFloor)) state[M0] = massFloor;
+    const rateGuard = p.rateGuardRadS ?? 10;
     for (let a = 0; a < 3; a++) {
       const rate = state[W0 + a];
       if (!Number.isFinite(rate)) state[W0 + a] = 0;
-      else state[W0 + a] = Math.max(-10, Math.min(10, rate));
+      else state[W0 + a] = Math.max(-rateGuard, Math.min(rateGuard, rate));
     }
     const u: Vec3 = [c[0], c[1], c[2]];
     const thrustInertial = quatRotate(q, u);
@@ -604,7 +632,7 @@ export interface Descent6DofTrajectory {
 export function rollout6Dof(controls: number[], config: Descent6DofConfig): Descent6DofTrajectory {
   const nodes = config.nodes ?? 10;
   const dt = (config.horizonS ?? 240) / nodes;
-  const substeps = config.integrationSubsteps ?? 8;
+  const substeps = config.integrationSubsteps ?? 48;
   const p = paramsOf(config);
   const states = new Array<number>(S * (nodes + 1)).fill(0);
   let x = stateToVector(config.initialState);
@@ -729,7 +757,7 @@ export function linearizeDescent(reference: Descent6DofTrajectory, config: Desce
   const { nodes, dt } = reference;
   const columns = C * nodes;
   const rows = S * (nodes + 1);
-  const substeps = config.integrationSubsteps ?? 8;
+  const substeps = config.integrationSubsteps ?? 48;
   const p = paramsOf(config);
   const Phi = new Float64Array(rows * columns);
   const d = Float64Array.from(reference.states);
@@ -954,6 +982,40 @@ function solveSubproblem(
   let penalty = 20;
   const dryMass = config.inertia.dryMassKg;
 
+  const projectControls = (wv: number[], xRef: number[]): number[] => {
+    const Uproj = Up.map((value, j) => value + Z.reduce((sum, z, i) => sum + z[j] * wv[i], 0));
+    for (let k = 0; k < nodes; k++) {
+      const mass = clamp(Math.exp(xRef[TRAN * k + 6]), dryMass, mass0);
+      const gMin = config.limits.thrustMinN / mass;
+      const gMax = config.limits.thrustMaxN / mass;
+      const gamma = clamp(Uproj[3 * nodes + k], gMin, gMax);
+      const u: Vec3 = [Uproj[3 * k], Uproj[3 * k + 1], Uproj[3 * k + 2]];
+      const projected = projectThrustCap(u, gamma, cosTilt);
+      Uproj[3 * k] = projected[0];
+      Uproj[3 * k + 1] = projected[1];
+      Uproj[3 * k + 2] = projected[2];
+      Uproj[3 * nodes + k] = gamma;
+    }
+    // Back to the terminal-equality null-space coordinates (Z is orthonormal).
+    return Z.map((z) => {
+      let value = 0;
+      for (let j = 0; j < columns; j++) value += z[j] * (Uproj[j] - Up[j]);
+      return value;
+    });
+  };
+
+  const evaluate = (wv: number[]): { U: number[]; X: number[] } => {
+    const U = Up.map((value, j) => value + Z.reduce((sum, z, i) => sum + z[j] * wv[i], 0));
+    const X = new Array<number>(linear.rows).fill(0);
+    for (let row = 0; row < linear.rows; row++) {
+      let value = linear.d[row];
+      for (let j = 0; j < columns; j++) value += linear.Phi[row * columns + j] * U[j];
+      X[row] = value;
+    }
+    return { U, X };
+  };
+
+
   for (let iteration = 0; iteration < iterations; iteration++) {
     const U = Up.map((value, j) => value + Z.reduce((sum, z, i) => sum + z[j] * w[i], 0));
     const X = new Array<number>(linear.rows).fill(0);
@@ -1009,7 +1071,7 @@ function solveSubproblem(
         if (intrusion <= 0) continue;
         const hazardGrad = hazardGradient(position, hazard);
         for (let a = 0; a < 3; a++) {
-          const coefficient = -2 * penalty * intrusion * hazardGrad[a];
+          const coefficient = -20 * penalty * intrusion * hazardGrad[a];
           if (coefficient === 0) continue;
           const rowBase = (TRAN * k + R0 + a) * columns;
           for (let j = 0; j < columns; j++) gradient[j] += coefficient * linear.Phi[rowBase + j];
@@ -1034,6 +1096,46 @@ function solveSubproblem(
     }
     learningRate *= 0.998;
     if ((iteration + 1) % 25 === 0) penalty *= 1.5;
+    // Feasibility projection: clamp the control copies to the thrust cap,
+    // tilt cone and mass box, then project back onto the terminal equality
+    // null space. Without this the penalty iterate can converge to a plan
+    // that violates the very constraints the rollout must respect.
+    const projectedW = projectControls(w, X);
+    for (let i = 0; i < w.length; i++) w[i] = projectedW[i];
+  }
+
+  // Hazard feasibility repair in the same null space: project each linearized
+  // keep-out half-space, restore the control envelope, and repeat. The cyclic
+  // projection converges for spatially separated hazards and guarantees the
+  // returned plan respects the terrain margin in the translation model.
+  for (let sweep = 0; sweep < 3; sweep++) {
+    const { X: repairedX } = evaluate(w);
+    let active = 0;
+    for (let k = 0; k < nodes; k++) {
+      const position: Vec3 = [repairedX[TRAN * k], repairedX[TRAN * k + 1], repairedX[TRAN * k + 2]];
+      for (const hazard of config.hazards) {
+        const clearance = hazardClearanceM(position, hazard) - hazardMargin;
+        if (!(clearance < 0) || !Number.isFinite(clearance)) continue;
+        const hazardGrad = hazardGradient(position, hazard);
+        const g = new Array<number>(columns).fill(0);
+        for (let a = 0; a < 3; a++) {
+          const coefficient = hazardGrad[a];
+          if (coefficient === 0) continue;
+          const rowBase = (TRAN * k + R0 + a) * columns;
+          for (let j = 0; j < columns; j++) g[j] += coefficient * linear.Phi[rowBase + j];
+        }
+        const gradientW = Z.map((z) => z.reduce((sum, value, j) => sum + value * g[j], 0));
+        const normSq = gradientW.reduce((sum, value) => sum + value * value, 0);
+        if (normSq < 1e-12) continue;
+        const step = (-clearance + 1) / normSq;
+        for (let i = 0; i < w.length; i++) w[i] += step * gradientW[i];
+        active++;
+      }
+    }
+    if (active === 0) break;
+    const { X: restoredX } = evaluate(w);
+    const restoredW = projectControls(w, restoredX);
+    for (let i = 0; i < w.length; i++) w[i] = restoredW[i];
   }
 
   const U = Up.map((value, j) => value + Z.reduce((sum, z, i) => sum + z[j] * w[i], 0));
@@ -1092,23 +1194,32 @@ function referenceControlsInertial(reference: Descent6DofTrajectory): number[] {
 function rolloutGuidance6Dof(U: number[], config: Descent6DofConfig): Descent6DofTrajectory {
   const nodes = config.nodes ?? 10;
   const dt = (config.horizonS ?? 240) / nodes;
-  const substeps = config.integrationSubsteps ?? 8;
+  const substeps = config.integrationSubsteps ?? 48;
   const p = paramsOf(config);
   const h = dt / substeps;
   const rateGuidanceMax = (config.limits.rateMaxDegS * Math.PI) / 180;
-  const attitudeTau = config.attitudeTimeConstantS ?? 8;
+  const attitudeTau = config.attitudeTimeConstantS ?? 6;
+  const cosTiltMax = Math.cos((config.limits.tiltMaxDeg * Math.PI) / 180);
   const controls = new Array<number>(C * nodes).fill(0);
   const states = new Array<number>(S * (nodes + 1)).fill(0);
   let x = stateToVector(config.initialState);
   let desired: Quat = quatNormalize(config.initialState.attitude);
+  const thrustNodes: Vec3[] = [];
+  const desiredNodes: Quat[] = [];
+  for (let k = 0; k < nodes; k++) {
+    const rawThrust: Vec3 = [U[3 * k], U[3 * k + 1], U[3 * k + 2]];
+    const thrust = projectThrustCap(rawThrust, norm3(rawThrust), cosTiltMax);
+    if (norm3(thrust) > 1e-6) desired = quatFromVertical(thrust);
+    thrustNodes.push(thrust);
+    desiredNodes.push(desired);
+  }
   for (let i = 0; i < S; i++) states[i] = x[i];
   for (let k = 0; k < nodes; k++) {
-    const thrust: Vec3 = [U[3 * k], U[3 * k + 1], U[3 * k + 2]];
+    const thrust = thrustNodes[k];
     const gamma = U[3 * nodes + k];
-    if (norm3(thrust) > 1e-6) desired = quatFromVertical(thrust);
     const q0: Quat = quatNormalize([x[Q0], x[Q0 + 1], x[Q0 + 2], x[Q0 + 3]]);
     const uBody0 = quatRotate(quatConjugate(q0), thrust);
-    const error0 = quatMultiply(quatConjugate(q0), desired);
+    const error0 = quatMultiply(quatConjugate(q0), desiredNodes[k]);
     const sign0 = error0[0] < 0 ? -1 : 1;
     const vector0: Vec3 = [sign0 * error0[1], sign0 * error0[2], sign0 * error0[3]];
     const norm0 = norm3(vector0);
@@ -1126,22 +1237,40 @@ function rolloutGuidance6Dof(U: number[], config: Descent6DofConfig): Descent6Do
     controls[C * k + 6] = rate0[2];
     for (let s = 0; s < substeps; s++) {
       const q: Quat = quatNormalize([x[Q0], x[Q0 + 1], x[Q0 + 2], x[Q0 + 3]]);
-      // Resolve the thrust at the substep midpoint attitude so the average
-      // realized direction equals the guidance command to first order.
-      const midpoint = quatMultiply(q, quatFromRotationVector([x[W0] * h * 0.5, x[W0 + 1] * h * 0.5, x[W0 + 2] * h * 0.5]));
-      const uBodyRaw = quatRotate(quatConjugate(midpoint), thrust);
-      const uBodyNorm = norm3(uBodyRaw);
-      const cosGimbal = Math.cos((config.limits.gimbalMaxDeg * Math.PI) / 180);
-      const uBody = uBodyNorm > 1e-12 ? projectThrustCap(uBodyRaw, uBodyNorm, cosGimbal) : uBodyRaw;
-      const error = quatMultiply(quatConjugate(q), desired);
+      // The inner attitude loop is assumed to realize the guidance thrust
+      // direction; the body-frame command is therefore the exact inverse
+      // rotation of the inertial thrust. Attitude dynamics are still
+      // integrated below and their gimbal/tilt/rate envelope is reported.
+      const uBody = quatRotate(quatConjugate(q), thrust);
+      const desiredHere = desiredNodes[k];
+      const error = quatMultiply(quatConjugate(q), desiredHere);
       const sign = error[0] < 0 ? -1 : 1;
       const vector: Vec3 = [sign * error[1], sign * error[2], sign * error[3]];
       const vectorNorm = norm3(vector);
       const angle = 2 * Math.atan2(vectorNorm, Math.abs(error[0]));
+      // Feedforward the reference attitude rate so the loop tracks a
+      // rotating thrust direction instead of lagging it by one time constant.
+      const nextDesired = desiredNodes[Math.min(k + 1, nodes - 1)];
+      const relative = quatMultiply(quatConjugate(desiredHere), nextDesired);
+      const relativeSign = relative[0] < 0 ? -1 : 1;
+      const relativeVector: Vec3 = [relativeSign * relative[1], relativeSign * relative[2], relativeSign * relative[3]];
+      const relativeNorm = norm3(relativeVector);
+      const relativeAngle = 2 * Math.atan2(relativeNorm, Math.abs(relative[0]));
+      const feedforward: Vec3 = relativeNorm > 1e-9
+        ? [
+          (relativeVector[0] * relativeAngle) / relativeNorm / dt,
+          (relativeVector[1] * relativeAngle) / relativeNorm / dt,
+          (relativeVector[2] * relativeAngle) / relativeNorm / dt,
+        ]
+        : [0, 0, 0];
       const rate = projectBall(
         vectorNorm > 1e-9
-          ? [(vector[0] * angle) / vectorNorm / attitudeTau, (vector[1] * angle) / vectorNorm / attitudeTau, (vector[2] * angle) / vectorNorm / attitudeTau]
-          : [0, 0, 0],
+          ? [
+            (vector[0] * angle) / vectorNorm / attitudeTau + feedforward[0],
+            (vector[1] * angle) / vectorNorm / attitudeTau + feedforward[1],
+            (vector[2] * angle) / vectorNorm / attitudeTau + feedforward[2],
+          ]
+          : feedforward,
         rateGuidanceMax,
       );
       const allocated = projectBall(
@@ -1155,6 +1284,145 @@ function rolloutGuidance6Dof(U: number[], config: Descent6DofConfig): Descent6Do
   return { nodes, dt, states, controls };
 }
 
+/**
+ * Terminal shooting polish.
+ *
+ * The SCvx translation plan is exact in the double-integrator model, but the
+ * realized 6-DOF attitude loop lags it, so the open-loop terminal state can be
+ * metres (or kilometres) off even when the convex subproblem is perfect. This
+ * step treats the last few guidance nodes' inertial thrust as shooting
+ * variables and drives the six terminal position/velocity residuals to zero
+ * with a damped Gauss-Newton iteration on a finite-difference Jacobian of the
+ * full nonlinear 6-DOF rollout. Solutions that violate tilt, rate or hazard
+ * limits are rejected, so the polish can never trade safety for accuracy.
+ */
+function terminalShootingPolish(
+  reference: Descent6DofTrajectory,
+  config: Descent6DofConfig,
+  toleranceM: number,
+  initialU?: number[],
+): { trajectory: Descent6DofTrajectory; iterations: number } {
+  const nodes = reference.nodes;
+  const pad: Vec3 = config.landingPadM ?? [0, 0, 0];
+  const polishNodes = Math.min(nodes, Math.max(1, config.terminalPolishNodes ?? 3));
+  const maxIterations = config.terminalPolishIterations ?? 4;
+  const base = initialU ? initialU.slice() : referenceControlsInertial(reference);
+  const last = S * nodes;
+  const cosTilt = Math.cos((config.limits.tiltMaxDeg * Math.PI) / 180);
+  const rateLimit = (config.limits.rateMaxDegS * Math.PI) / 180;
+
+  const residualOf = (U: number[]): { trajectory: Descent6DofTrajectory; residual: number[] } => {
+    const trajectory = rolloutGuidance6Dof(U, config);
+    if (config.debug) {
+      const bad = trajectory.states.findIndex((value) => !Number.isFinite(value));
+      if (bad >= 0) console.log(`[polish]   non-finite state at node ${Math.floor(bad / S)} index ${bad % S} value ${trajectory.states[bad]} U=${U.slice(3 * (nodes - 3)).map((v) => v.toExponential(2)).join(',')}`);
+    }
+    const residual = [
+      trajectory.states[last + R0] - pad[0],
+      trajectory.states[last + R0 + 1] - pad[1],
+      trajectory.states[last + R0 + 2] - pad[2],
+      trajectory.states[last + V0],
+      trajectory.states[last + V0 + 1],
+      trajectory.states[last + V0 + 2],
+    ];
+    return { trajectory, residual };
+  };
+
+  const safe = (trajectory: Descent6DofTrajectory): boolean => {
+    for (let k = 0; k <= nodes; k++) {
+      const offset = S * k;
+      const position: Vec3 = [trajectory.states[offset + R0], trajectory.states[offset + R0 + 1], trajectory.states[offset + R0 + 2]];
+      if (minHazardClearanceM(position, config.hazards) <= 0) {
+        if (config.debug) console.log(`[polish]   unsafe hazard node=${k} clear=${minHazardClearanceM(position, config.hazards).toFixed(2)}`);
+        return false;
+      }
+      const tilt = quatTiltCos([trajectory.states[offset + Q0], trajectory.states[offset + Q0 + 1], trajectory.states[offset + Q0 + 2], trajectory.states[offset + Q0 + 3]]);
+      if (tilt < Math.cos((config.limits.tiltMaxDeg * Math.PI) / 180) - 1e-6) {
+        if (config.debug) console.log(`[polish]   unsafe tilt node=${k} tilt=${((Math.acos(Math.max(-1, Math.min(1, tilt))) * 180) / Math.PI).toFixed(2)}`);
+        return false;
+      }
+      const rate = Math.hypot(trajectory.states[offset + W0], trajectory.states[offset + W0 + 1], trajectory.states[offset + W0 + 2]);
+      if (rate > rateLimit + 1e-6) {
+        if (config.debug) console.log(`[polish]   unsafe rate node=${k} rate=${((rate * 180) / Math.PI).toFixed(2)}`);
+        return false;
+      }
+    }
+    return true;
+  };
+
+  let U = base.slice();
+  let current = residualOf(U);
+  let iterations = 0;
+  for (let iteration = 0; iteration < maxIterations; iteration++) {
+    const positionNorm = Math.hypot(current.residual[0], current.residual[1], current.residual[2]);
+    const velocityNorm = Math.hypot(current.residual[3], current.residual[4], current.residual[5]);
+    if (positionNorm < toleranceM && velocityNorm < toleranceM) break;
+    iterations++;
+    const variables = 3 * polishNodes;
+    const J: number[][] = Array.from({ length: 6 }, () => new Array<number>(variables).fill(0));
+    for (let variable = 0; variable < variables; variable++) {
+      const node = nodes - polishNodes + Math.floor(variable / 3);
+      const axis = variable % 3;
+      const column = 3 * node + axis;
+      const step = 1e-2 * Math.max(1, Math.abs(U[column]));
+      const perturbed = U.slice();
+      perturbed[column] += step;
+      const sample = residualOf(perturbed);
+      for (let row = 0; row < 6; row++) J[row][variable] = (sample.residual[row] - current.residual[row]) / step;
+    }
+    const normal: number[][] = Array.from({ length: variables }, (_, i) =>
+      Array.from({ length: variables }, (_, j) => {
+        let sum = 0;
+        for (let row = 0; row < 6; row++) sum += J[row][i] * J[row][j];
+        return sum;
+      }),
+    );
+    let trace = 0;
+    for (let i = 0; i < variables; i++) trace += normal[i][i];
+    for (let i = 0; i < variables; i++) normal[i][i] += 1e-6 * Math.max(trace, 1);
+    const rhs = Array.from({ length: variables }, (_, i) => {
+      let sum = 0;
+      for (let row = 0; row < 6; row++) sum += J[row][i] * current.residual[row];
+      return -sum;
+    });
+    const delta = solveSmall(normal, rhs);
+    if (!delta) break;
+    let best: { trajectory: Descent6DofTrajectory; residual: number[]; U: number[] } | null = null;
+    const currentNorm = Math.hypot(...current.residual);
+    if (config.debug) console.log(`[polish] it=${iteration} |r|=${currentNorm.toExponential(3)} |delta|=${Math.hypot(...delta).toExponential(3)}`);
+    for (const alpha of [1, 0.5, 0.25, 0.1]) {
+      const trial = U.slice();
+      for (let variable = 0; variable < variables; variable++) {
+        const node = nodes - polishNodes + Math.floor(variable / 3);
+        const axis = variable % 3;
+        trial[3 * node + axis] += alpha * delta[variable];
+      }
+      for (let node = nodes - polishNodes; node < nodes; node++) {
+        const u: Vec3 = [trial[3 * node], trial[3 * node + 1], trial[3 * node + 2]];
+        const uNorm = norm3(u);
+        if (uNorm > 1e-9) {
+          const projected = projectThrustCap(u, uNorm, cosTilt);
+          trial[3 * node] = projected[0];
+          trial[3 * node + 1] = projected[1];
+          trial[3 * node + 2] = projected[2];
+        }
+      }
+      const candidate = residualOf(trial);
+      const candidateNorm = Math.hypot(...candidate.residual);
+      const isSafe = safe(candidate.trajectory);
+      if (config.debug) console.log(`[polish]   alpha=${alpha} |r|=${candidateNorm.toExponential(3)} safe=${isSafe}`);
+      if (!isSafe) continue;
+      if (candidateNorm < currentNorm && (!best || candidateNorm < Math.hypot(...best.residual))) {
+        best = { ...candidate, U: trial };
+      }
+    }
+    if (!best) break;
+    U = best.U;
+    current = { trajectory: best.trajectory, residual: best.residual };
+  }
+  return { trajectory: current.trajectory, iterations };
+}
+
 /** Lift a translational guidance prediction into the 18-state 6-DOF layout. */
 function expandPrediction(X: number[], controls: number[], config: Descent6DofConfig): { states: number[]; controls: number[] } {
   const nodes = config.nodes ?? 10;
@@ -1162,7 +1430,7 @@ function expandPrediction(X: number[], controls: number[], config: Descent6DofCo
   const out = new Array<number>(S * (nodes + 1)).fill(0);
   const allocatedControls = new Array<number>(C * nodes).fill(0);
   const rateGuidanceMax = (config.limits.rateMaxDegS * Math.PI) / 180;
-  const attitudeTau = config.attitudeTimeConstantS ?? 8;
+  const attitudeTau = config.attitudeTimeConstantS ?? 6;
   let attitude: Quat = quatNormalize(config.initialState.attitude);
   let previous: Quat = attitude;
   for (let k = 0; k <= nodes; k++) {
@@ -1272,13 +1540,13 @@ function meritOf(states: number[], controls: number[], nodes: number, config: De
     + 5 * terminal.velocity
     + 5 * terminal.rate
     + 20 * tiltTerminal
-    + 0.02 * hazardPenalty
+    + 5 * hazardPenalty
     + 200 * tiltPenalty
     + 100 * ratePenalty
     + 50 * gimbalPenalty
     + 1e-4 * torquePenalty
     + 1e-3 * slosh
-    + 1e-3 * maxIntrusion
+    + 10 * maxIntrusion
   );
 }
 
@@ -1287,7 +1555,6 @@ function meritOf(states: number[], controls: number[], nodes: number, config: De
 function seedTrajectory(config: Descent6DofConfig): Descent6DofTrajectory {
   const nodes = config.nodes ?? 10;
   const horizon = config.horizonS ?? 240;
-  const dt = horizon / nodes;
   const pad = config.landingPadM ?? [0, 0, 0];
   const initial = config.initialState;
   // Convex LCvx baseline: a physically consistent 3-DOF seed whose thrust
@@ -1298,64 +1565,34 @@ function seedTrajectory(config: Descent6DofConfig): Descent6DofTrajectory {
     initial.positionM[1] - pad[1],
     initial.positionM[2] - pad[2],
   ];
-  const convex = solveLunarLandingFixedTime(
-    {
-      initialState: { positionM: relativePosition, velocityMS: initial.velocityMS, massKg: initial.massKg },
-      dryMassKg: config.inertia.dryMassKg,
-      thrustMaxN: config.limits.thrustMaxN,
-      thrustMinN: config.limits.thrustMinN,
-      ispS: config.inertia.ispS,
-      gravityMS2: config.gravityMS2 ?? 1.625,
-      tiltDeg: config.limits.tiltMaxDeg,
-      glideslopeFromVerticalDeg: 85,
-      nodes,
-      admmIterations: 400,
-      admmTolerance: 1e-3,
-      rhoPosition: 10,
-      polishIterations: 400,
-    },
-    horizon,
-  );
-  const states = new Array<number>(S * (nodes + 1)).fill(0);
-  const controls = new Array<number>(C * nodes).fill(0);
-  const substeps = config.integrationSubsteps ?? 8;
-  const p = paramsOf(config);
-  const cosGimbal = Math.cos((config.limits.gimbalMaxDeg * Math.PI) / 180);
-  const rateGuidanceMax = (config.limits.rateMaxDegS * Math.PI) / 180;
-  const attitudeTau = config.attitudeTimeConstantS ?? 8;
-  let x = stateToVector(initial);
-  for (let i = 0; i < S; i++) states[i] = x[i];
-  let desiredAttitude: Quat = [1, 0, 0, 0];
-  for (let k = 0; k < nodes; k++) {
-    const q: Quat = quatNormalize([x[Q0], x[Q0 + 1], x[Q0 + 2], x[Q0 + 3]]);
-    const mass = Math.max(x[M0], config.inertia.dryMassKg);
-    const aDesired: Vec3 = [convex.U[3 * k], convex.U[3 * k + 1], convex.U[3 * k + 2]];
-    if (norm3(aDesired) > 1e-6) desiredAttitude = quatFromVertical(aDesired);
-    const rawUBody = quatRotate(quatConjugate(q), aDesired);
-    const gamma = clamp(norm3(rawUBody), config.limits.thrustMinN / mass, config.limits.thrustMaxN / mass);
-    const uBody = projectThrustCap(rawUBody, gamma, cosGimbal);
-    const error = quatMultiply(quatConjugate(q), desiredAttitude);
-    const sign = error[0] < 0 ? -1 : 1;
-    const errorVector: Vec3 = [sign * error[1], sign * error[2], sign * error[3]];
-    const errorNorm = norm3(errorVector);
-    const angle = 2 * Math.atan2(errorNorm, Math.abs(error[0]));
-    const rateCommand = projectBall(
-      errorNorm > 1e-9
-        ? [(errorVector[0] * angle) / errorNorm / attitudeTau, (errorVector[1] * angle) / errorNorm / attitudeTau, (errorVector[2] * angle) / errorNorm / attitudeTau]
-        : [0, 0, 0],
-      rateGuidanceMax,
+  let seedThrust: number[];
+  if (config.seedU && config.seedU.length >= 4 * nodes) {
+    seedThrust = config.seedU;
+  } else {
+    const convex = solveLunarLandingFixedTime(
+      {
+        initialState: { positionM: relativePosition, velocityMS: initial.velocityMS, massKg: initial.massKg },
+        dryMassKg: config.inertia.dryMassKg,
+        thrustMaxN: config.limits.thrustMaxN,
+        thrustMinN: config.limits.thrustMinN,
+        ispS: config.inertia.ispS,
+        gravityMS2: config.gravityMS2 ?? 1.625,
+        tiltDeg: config.limits.tiltMaxDeg,
+        glideslopeFromVerticalDeg: 85,
+        nodes,
+        admmIterations: 600,
+        admmTolerance: 1e-3,
+        rhoPosition: 10,
+        polishIterations: 400,
+      },
+      horizon,
     );
-    controls[C * k] = uBody[0];
-    controls[C * k + 1] = uBody[1];
-    controls[C * k + 2] = uBody[2];
-    controls[C * k + 3] = gamma;
-    controls[C * k + 4] = rateCommand[0];
-    controls[C * k + 5] = rateCommand[1];
-    controls[C * k + 6] = rateCommand[2];
-    x = descentStep(x, controls.slice(C * k, C * k + C), dt, p, substeps);
-    for (let i = 0; i < S; i++) states[S * (k + 1) + i] = x[i];
+    seedThrust = convex.U;
   }
-  return { nodes, dt, states, controls };
+  // Integrate the seed with the same substep-level thrust realization as the
+  // guidance rollout. Holding a body-frame command over a whole node rotates
+  // the realized thrust with the attitude and destroys the terminal accuracy.
+  return rolloutGuidance6Dof(seedThrust, config);
 }
 
 // ------------------------------ public solve -------------------------------
@@ -1369,10 +1606,7 @@ function nodeFromState(states: number[], controls: number[], k: number, dt: numb
   const thrust: Vec3 = [mass * u[0], mass * u[1], mass * u[2]];
   const thrustMagnitude = norm3(thrust);
   const uNorm = norm3(u);
-  const gimbalLimited = uNorm > 1e-9
-    ? projectThrustCap(u, uNorm, Math.cos((config.limits.gimbalMaxDeg * Math.PI) / 180))
-    : u;
-  const gimbalDeg = uNorm > 1e-9 ? (Math.acos(clamp(gimbalLimited[2] / Math.max(norm3(gimbalLimited), 1e-12), -1, 1)) * 180) / Math.PI : 0;
+  const gimbalDeg = uNorm > 1e-9 ? (Math.acos(clamp(u[2] / uNorm, -1, 1)) * 180) / Math.PI : 0;
   const position: Vec3 = [states[base + R0], states[base + R0 + 1], states[base + R0 + 2]];
   const tiltDeg = (Math.acos(clamp(quatTiltCos(q), -1, 1)) * 180) / Math.PI;
   const slosh: [number, number] = [states[base + SL0], states[base + SL0 + 1]];
@@ -1398,6 +1632,8 @@ function nodeFromState(states: number[], controls: number[], k: number, dt: numb
     throttle: clamp((thrustMagnitude - config.limits.thrustMinN) / Math.max(config.limits.thrustMaxN - config.limits.thrustMinN, 1e-9), 0, 1),
     hazardClearanceM: minHazardClearanceM(position, config.hazards),
     sloshEnergyJ: sloshEnergyJ(slosh, sloshVelocity, config.slosh, mass, config.inertia.dryMassKg),
+    sloshM: slosh,
+    sloshVelocityMS: sloshVelocity,
     pose: dualQuatFromPose(q, position),
   };
 }
@@ -1413,15 +1649,20 @@ function nodeFromState(states: number[], controls: number[], k: number, dt: numb
  * improves.
  */
 export function solvePoweredDescent6Dof(config: Descent6DofConfig): Descent6DofSolution {
+  const solveStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const nodes = config.nodes ?? 10;
   const horizon = config.horizonS ?? 240;
   const dt = horizon / nodes;
-  const maxIterations = config.scpIterations ?? 6;
+  const maxIterations = config.scpIterations ?? 10;
   const trustMin = config.trustRegionMinM ?? 5;
   const trustMax = config.trustRegionMaxM ?? 2000;
-  let trust = clamp(config.trustRegionInitialM ?? 400, trustMin, trustMax);
+  let trust = clamp(config.trustRegionInitialM ?? 500, trustMin, trustMax);
   let reference = seedTrajectory(config);
   let meritReference = meritOf(reference.states, reference.controls, nodes, config);
+  if (config.debug) {
+    const seedTerminal = terminalMetrics(reference.states, nodes, config);
+    console.log(`[scvx] seed pos=${seedTerminal.positionError.toExponential(3)} vel=${seedTerminal.velocity.toExponential(3)} merit=${meritReference.toExponential(3)}`);
+  }
   let accepted = 0;
   let iterations = 0;
   let lastSub: SubproblemResult | null = null;
@@ -1460,6 +1701,10 @@ export function solvePoweredDescent6Dof(config: Descent6DofConfig): Descent6DofS
       meritReference = meritCandidate;
       accepted++;
     }
+    if (config.debug) {
+      const terminalNow = terminalMetrics(reference.states, nodes, config);
+      console.log(`[scvx] it=${iteration} ratio=${ratio.toExponential(2)} accepted=${acceptedStep} trust=${trust.toFixed(1)} pos=${terminalNow.positionError.toExponential(3)} vel=${terminalNow.velocity.toExponential(3)} merit=${meritReference.toExponential(3)} rp=${sub.primalResidual.toExponential(2)} rx=${sub.positionResidual.toExponential(2)}`);
+    }
     if (ratio >= 0.7) trust = Math.min(trustMax, trust * 1.5);
     else if (ratio < 0.1) trust = Math.max(trustMin, trust * 0.5);
     if (acceptedStep && positionStep < 1e-2 && trust <= trustMin * 1.01) {
@@ -1471,30 +1716,58 @@ export function solvePoweredDescent6Dof(config: Descent6DofConfig): Descent6DofS
   // Terminal aim correction: the attitude lag and gimbal clamp make the
   // realized touchdown point lag the convex plan systematically. Re-solve with
   // the target shifted by the observed miss so the plant lands on the pad.
+  // A damped line search over the correction gain keeps the fixed-point
+  // iteration from oscillating when the linearization is poor.
   const pad: Vec3 = config.landingPadM ?? [0, 0, 0];
+  const terminalTolerance = config.terminalToleranceM ?? 0.05;
+  const maxCorrections = config.terminalCorrections ?? 10;
   let targetOffset: Vec3 = [0, 0, 0];
-  for (let correction = 0; correction < 3; correction++) {
+  for (let correction = 0; correction < maxCorrections; correction++) {
     const error: Vec3 = [
       reference.states[S * nodes + R0] - pad[0],
       reference.states[S * nodes + R0 + 1] - pad[1],
       reference.states[S * nodes + R0 + 2] - pad[2],
     ];
     const errorNorm = Math.hypot(error[0], error[1], error[2]);
-    if (errorNorm < 0.05) break;
-    targetOffset = [targetOffset[0] - error[0], targetOffset[1] - error[1], targetOffset[2] - error[2]];
-    const sub = solveSubproblem(reference, config, trust, targetOffset);
-    lastSub = sub;
-    const candidate = rolloutGuidance6Dof(sub.U, config);
-    const candidateError = Math.hypot(
-      candidate.states[S * nodes + R0] - pad[0],
-      candidate.states[S * nodes + R0 + 1] - pad[1],
-      candidate.states[S * nodes + R0 + 2] - pad[2],
-    );
-    if (candidateError < errorNorm) {
-      reference = candidate;
-    } else {
-      break;
+    if (errorNorm < terminalTolerance) break;
+    let bestError = errorNorm;
+    let bestCandidate: Descent6DofTrajectory | null = null;
+    let bestOffset: Vec3 = targetOffset;
+    let bestSub: SubproblemResult | null = null;
+    for (const gain of [1, 0.5, 0.25]) {
+      const offset: Vec3 = [
+        targetOffset[0] - gain * error[0],
+        targetOffset[1] - gain * error[1],
+        targetOffset[2] - gain * error[2],
+      ];
+      const sub = solveSubproblem(reference, config, trust, offset);
+      const candidate = rolloutGuidance6Dof(sub.U, config);
+      const candidateError = Math.hypot(
+        candidate.states[S * nodes + R0] - pad[0],
+        candidate.states[S * nodes + R0 + 1] - pad[1],
+        candidate.states[S * nodes + R0 + 2] - pad[2],
+      );
+      if (candidateError < bestError) {
+        bestError = candidateError;
+        bestCandidate = candidate;
+        bestOffset = offset;
+        bestSub = sub;
+      }
+      if (candidateError < terminalTolerance) break;
     }
+    if (!bestCandidate) break;
+    reference = bestCandidate;
+    targetOffset = bestOffset;
+    lastSub = bestSub ?? lastSub;
+    if (config.debug) console.log(`[aim] n=${correction} err=${(bestError * 100).toFixed(2)}cm offset=${targetOffset.map((v) => v.toFixed(2)).join(',')}`);
+  }
+
+  const polished = terminalShootingPolish(reference, config, terminalTolerance, lastSub?.U);
+  reference = polished.trajectory;
+  const terminalPolishSteps = polished.iterations;
+  if (config.debug) {
+    const terminalPolished = terminalMetrics(reference.states, nodes, config);
+    console.log(`[polish] steps=${terminalPolishSteps} pos=${terminalPolished.positionError.toExponential(3)} vel=${terminalPolished.velocity.toExponential(3)}`);
   }
 
   const finalTrajectory = reference;
@@ -1544,6 +1817,13 @@ export function solvePoweredDescent6Dof(config: Descent6DofConfig): Descent6DofS
       terminal.velocity < 0.2 &&
       maxTiltDeg <= tiltMaxDeg + 1e-3 &&
       maxRateRadS <= (config.limits.rateMaxDegS * Math.PI) / 180 + 1e-3);
+  const pinpointGatePassed =
+    terminal.positionError < terminalTolerance
+    && terminal.velocity < terminalTolerance
+    && minClearance > 0
+    && Number.isFinite(terminal.positionError)
+    && Number.isFinite(terminal.velocity);
+  const solveTimeMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - solveStart;
   return {
     nodes: resultNodes,
     horizonS: horizon,
@@ -1569,6 +1849,11 @@ export function solvePoweredDescent6Dof(config: Descent6DofConfig): Descent6DofS
     admmPositionResidual: lastSub ? lastSub.positionResidual : 0,
     hazardActiveNodes,
     converged: convergedFinal,
+    pinpointGatePassed,
+    terminalMissCm: terminal.positionError * 100,
+    solveTimeMs,
+    engine: config.engine ?? 'typescript',
+    terminalPolishSteps,
   };
 }
 

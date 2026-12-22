@@ -10,8 +10,12 @@ import {
   solvePoweredDescent6Dof,
   type Descent6DofConfig,
   type Descent6DofSolution,
+  type DescentSolverEngine,
   type TerrainHazard,
 } from '../sim/poweredDescent6dof';
+import { LUNAR_SITES, findLunarSite } from '../sim/lunarSites';
+import { solveLunarLandingSeedWasm } from '../wasm/orbitalKernel';
+import { Descent3DView } from './Descent3DView';
 import { solveLambertMultiRev } from '../sim/multiRevLambert';
 import { planSepSpiral } from '../sim/lowThrustSep';
 import { Mekf, quatFromRotationVector, quatMultiply, type Vec3 } from '../sim/navigationFilter';
@@ -71,14 +75,14 @@ const DESCENT_6DOF_BASE: Descent6DofConfig = {
   nodes: 10,
   horizonS: 240,
   scpIterations: 8,
-  admmIterations: 400,
+  admmIterations: 240,
   admmTolerance: 1e-4,
   rhoControl: 1,
   rhoPosition: 10,
   trustRegionInitialM: 500,
   hazardMarginM: 15,
-  integrationSubsteps: 48,
-  attitudeTimeConstantS: 8,
+  integrationSubsteps: 32,
+  attitudeTimeConstantS: 6,
 };
 
 const SEP_CONFIG = {
@@ -301,12 +305,58 @@ function HazardDescentPlot({ solution, hazards }: { solution: Descent6DofSolutio
   );
 }
 
+const ENGINE_LABEL: Record<DescentSolverEngine, string> = {
+  typescript: 'TS',
+  'rust-wasm': 'RUST WASM',
+  api: 'EDGE API',
+};
+
 function PoweredDescent6DofCard() {
   const [hazardsEnabled, setHazardsEnabled] = useState(true);
-  const solution = useMemo(
-    () => solvePoweredDescent6Dof({ ...DESCENT_6DOF_BASE, hazards: hazardsEnabled ? HAZARD_FIELD : [] }),
-    [hazardsEnabled],
+  const [siteId, setSiteId] = useState('shackleton');
+  const [engine, setEngine] = useState<DescentSolverEngine>('typescript');
+  const site = findLunarSite(siteId);
+  const hazards = useMemo(() => (hazardsEnabled ? site.hazards : []), [hazardsEnabled, site]);
+  const wasmSeed = useMemo(() => {
+    if (engine !== 'rust-wasm') return null;
+    return solveLunarLandingSeedWasm(
+      {
+        initialState: {
+          positionM: site.startPositionM,
+          velocityMS: site.startVelocityMS,
+          massKg: DESCENT_6DOF_BASE.initialState.massKg,
+        },
+        dryMassKg: DESCENT_6DOF_BASE.inertia.dryMassKg,
+        thrustMaxN: DESCENT_6DOF_BASE.limits.thrustMaxN,
+        thrustMinN: DESCENT_6DOF_BASE.limits.thrustMinN,
+        ispS: DESCENT_6DOF_BASE.inertia.ispS,
+        gravityMS2: site.gravityMS2,
+        tiltDeg: DESCENT_6DOF_BASE.limits.tiltMaxDeg,
+        glideslopeFromVerticalDeg: 85,
+        nodes: DESCENT_6DOF_BASE.nodes,
+        admmIterations: DESCENT_6DOF_BASE.admmIterations,
+        rhoPosition: 10,
+      },
+      DESCENT_6DOF_BASE.horizonS ?? 240,
+    );
+  }, [engine, site]);
+  const effectiveEngine: DescentSolverEngine = wasmSeed ? 'rust-wasm' : 'typescript';
+  const config = useMemo<Descent6DofConfig>(
+    () => ({
+      ...DESCENT_6DOF_BASE,
+      gravityMS2: site.gravityMS2,
+      hazards,
+      engine: effectiveEngine,
+      seedU: wasmSeed?.U,
+      initialState: {
+        ...DESCENT_6DOF_BASE.initialState,
+        positionM: site.startPositionM,
+        velocityMS: site.startVelocityMS,
+      },
+    }),
+    [site, hazards, effectiveEngine, wasmSeed],
   );
+  const solution = useMemo(() => solvePoweredDescent6Dof(config), [config]);
   const terminal = solution.nodes[solution.nodes.length - 1];
   const rateLimitRad = (DESCENT_6DOF_BASE.limits.rateMaxDegS * Math.PI) / 180;
   const withinLimits =
@@ -314,6 +364,7 @@ function PoweredDescent6DofCard() {
     solution.maxRateRadS <= rateLimitRad + 1e-6 &&
     solution.maxTorqueNm <= DESCENT_6DOF_BASE.limits.rcsTorqueMaxNm + 1e-6 &&
     solution.maxGimbalDeg <= DESCENT_6DOF_BASE.limits.gimbalMaxDeg + 1e-6;
+  const pinpoint = solution.pinpointGatePassed;
   return (
     <Card>
       <CardHeader>
@@ -321,6 +372,43 @@ function PoweredDescent6DofCard() {
         <CardDescription>Euler rigid body · dual quaternion · gimbal + RCS · hazard half-spaces</CardDescription>
       </CardHeader>
       <CardContent>
+        <div className="site-selector" role="group" aria-label="Lunar landing site preset">
+          {LUNAR_SITES.map((entry) => (
+            <button
+              key={entry.id}
+              type="button"
+              className={`site-chip${entry.id === site.id ? ' active' : ''}`}
+              onClick={() => setSiteId(entry.id)}
+            >
+              {entry.name}
+            </button>
+          ))}
+        </div>
+        <div className="hint-note">
+          LOLA SITE {site.latitudeDeg.toFixed(2)}° / {site.longitudeDeg.toFixed(2)}° · MEAN SLOPE {site.slopeDeg.toFixed(1)}° · P95 {site.slopeP95Deg.toFixed(1)}° · g {site.gravityMS2.toFixed(4)} m/s² (SPICE DE440 GM/R²)
+        </div>
+        <div className="solver-switcher" role="group" aria-label="Solver engine">
+          {(Object.keys(ENGINE_LABEL) as DescentSolverEngine[]).map((entry) => (
+            <button
+              key={entry}
+              type="button"
+              className={`site-chip${engine === entry ? ' active' : ''}`}
+              onClick={() => setEngine(entry)}
+              disabled={entry === 'api'}
+              title={entry === 'api' ? 'Edge API parity kernel only; no edge SCvx endpoint is deployed' : undefined}
+            >
+              {ENGINE_LABEL[entry]}
+            </button>
+          ))}
+        </div>
+        <div className="solver-hud" aria-label="Solver comparison HUD">
+          <div><span>ENGINE</span><b>{ENGINE_LABEL[solution.engine]}</b></div>
+          <div><span>SOLVE</span><b>{solution.solveTimeMs.toFixed(0)} ms</b></div>
+          <div><span>SCVX</span><b>{solution.scpIterations} it</b></div>
+          <div><span>MISS</span><b>{solution.terminalMissCm.toFixed(2)} cm</b></div>
+          <div><span>FUEL</span><b>{solution.propellantKg.toFixed(1)} kg</b></div>
+        </div>
+        <Descent3DView solution={solution} hazards={hazards} />
         <div className="toggle-row">
           <span>
             <b>LIDAR / DEM HAZARD FIELD</b>
@@ -328,7 +416,7 @@ function PoweredDescent6DofCard() {
           </span>
           <Switch checked={hazardsEnabled} onCheckedChange={setHazardsEnabled} aria-label="Toggle terrain hazard field" />
         </div>
-        <HazardDescentPlot solution={solution} hazards={hazardsEnabled ? HAZARD_FIELD : []} />
+        <HazardDescentPlot solution={solution} hazards={hazards} />
         <div className="throttle-bars" aria-label="Attitude tilt profile per node">
           {solution.nodes.slice(0, -1).map((node, index) => (
             <span
@@ -339,22 +427,22 @@ function PoweredDescent6DofCard() {
           ))}
         </div>
         <div className="landing-metrics">
-          <Badge variant={solution.terminalPositionErrorM < 25 ? 'ok' : 'danger'}>POS {solution.terminalPositionErrorM.toFixed(3)} m</Badge>
-          <Badge variant={solution.terminalVelocityMS < 0.5 ? 'ok' : 'danger'}>VEL {solution.terminalVelocityMS.toFixed(3)} m/s</Badge>
+          <Badge variant={solution.terminalPositionErrorM < 0.05 ? 'ok' : 'danger'}>POS {solution.terminalMissCm.toFixed(2)} cm</Badge>
+          <Badge variant={solution.terminalVelocityMS < 0.05 ? 'ok' : 'danger'}>VEL {solution.terminalVelocityMS.toFixed(4)} m/s</Badge>
           <Badge variant={solution.maxTiltDeg <= DESCENT_6DOF_BASE.limits.tiltMaxDeg ? 'ok' : 'danger'}>TILT {solution.maxTiltDeg.toFixed(1)}°</Badge>
           <Badge variant={solution.maxRateRadS <= rateLimitRad ? 'ok' : 'danger'}>RATE {((solution.maxRateRadS * 180) / Math.PI).toFixed(2)}°/s</Badge>
-          <Badge variant="outline">GIMBAL {solution.maxGimbalDeg.toFixed(1)}°</Badge>
+          <Badge variant={solution.maxGimbalDeg <= DESCENT_6DOF_BASE.limits.gimbalMaxDeg ? 'ok' : 'amber'}>GIMBAL {solution.maxGimbalDeg.toFixed(1)}°</Badge>
           <Badge variant="outline">RCS {solution.maxTorqueNm.toFixed(0)} N·m</Badge>
-          <Badge variant={solution.maxHazardIntrusionM <= 1e-6 ? 'ok' : 'amber'}>HAZ {Number.isFinite(solution.minHazardClearanceM) ? `${solution.minHazardClearanceM.toFixed(0)} m` : '--'}</Badge>
+          <Badge variant={solution.minHazardClearanceM > 0 ? 'ok' : 'danger'}>HAZ {Number.isFinite(solution.minHazardClearanceM) ? `${solution.minHazardClearanceM.toFixed(0)} m` : '--'}</Badge>
           <Badge variant="cyan">DIVERT {solution.hazardDivertM.toFixed(0)} m</Badge>
           <Badge variant="amber">PROP {solution.propellantKg.toFixed(1)} kg</Badge>
           <Badge variant="outline">SLOSH {solution.sloshEnergyFinalJ.toFixed(1)} J · ζ {solution.sloshDampingRatio.toFixed(2)}</Badge>
         </div>
-        <Alert variant={withinLimits ? 'success' : 'warning'}>
+        <Alert variant={pinpoint && withinLimits ? 'success' : 'warning'}>
           <AlertTriangle size={12} />
-          <AlertTitle>{withinLimits ? '6-DOF LIMITS WITHIN ENVELOPE' : 'LIMIT ENVELOPE EXCEEDED'}</AlertTitle>
+          <AlertTitle>{pinpoint ? 'PINPOINT GATE PASSED · < 5 CM' : 'PINPOINT GATE OPEN'}</AlertTitle>
           <AlertDescription>
-            {solution.scpIterations} SCvx iters · {solution.acceptedSteps} accepted · trust {solution.trustRegionM.toFixed(0)} m · ADMM r_p {solution.admmPrimalResidual.toExponential(1)} · r_x {solution.admmPositionResidual.toFixed(1)}
+            POS {solution.terminalMissCm.toFixed(2)} cm · VEL {solution.terminalVelocityMS.toFixed(4)} m/s · HAZ {Number.isFinite(solution.minHazardClearanceM) ? `${solution.minHazardClearanceM.toFixed(0)} m` : '--'} · {solution.terminalPolishSteps} polish steps · trust {solution.trustRegionM.toFixed(0)} m · ADMM r_p {solution.admmPrimalResidual.toExponential(1)}
           </AlertDescription>
         </Alert>
         <div className="hint-note">
