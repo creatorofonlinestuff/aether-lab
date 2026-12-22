@@ -1,4 +1,4 @@
-﻿//! AetherLab orbital physics kernel.
+//! AetherLab orbital physics kernel.
 //!
 //! Pure `std` Rust compiled both natively (for `cargo test`) and to
 //! `wasm32-unknown-unknown` (for the 60 FPS browser engine). No external
@@ -240,6 +240,328 @@ pub extern "C" fn aether_segment_occluded(
 }
 
 // --------------------------- tests ---------------------------
+
+// ----------------------- 6-DOF powered descent kernels -----------------------
+
+/// Standard gravity (m/s^2) for specific-impulse mass flow.
+pub const DESCENT_G0: f64 = 9.80665;
+
+/// Damped lateral propellant-slosh model.
+#[derive(Clone, Copy, Debug)]
+pub struct SloshModel {
+    pub frequency_rad_s: f64,
+    pub damping_ratio: f64,
+    pub mass_fraction: f64,
+    pub lever_m: f64,
+    pub active_damping_gain: f64,
+}
+
+/// Rigid-body plant used by the 6-DOF descent kernels.
+#[derive(Clone, Copy, Debug)]
+pub struct DescentPlant {
+    pub inertia: [f64; 3],
+    pub gimbal_lever_m: f64,
+    pub isp_s: f64,
+    pub gravity: f64,
+    pub dry_mass_kg: f64,
+    pub torque_max_nm: f64,
+    pub slosh: SloshModel,
+}
+
+/// Unit dual quaternion: rotation plus translation.
+#[derive(Clone, Copy, Debug)]
+pub struct DualQuat {
+    pub real: [f64; 4],
+    pub dual: [f64; 4],
+}
+
+/// Terrain keep-out volume from the LiDAR/DEM hazard map.
+#[derive(Clone, Copy, Debug)]
+pub enum TerrainHazard {
+    Cylinder { center_xy: [f64; 2], radius_m: f64, top_m: f64 },
+    Cone { center_xy: [f64; 2], base_radius_m: f64, height_m: f64, slope: f64 },
+}
+
+pub fn quat_conjugate(q: [f64; 4]) -> [f64; 4] {
+    [q[0], -q[1], -q[2], -q[3]]
+}
+
+pub fn quat_rotate(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
+    let qn = quat_normalize(q);
+    let (w, x, y, z) = (qn[0], qn[1], qn[2], qn[3]);
+    let tx = 2.0 * (y * v[2] - z * v[1]);
+    let ty = 2.0 * (z * v[0] - x * v[2]);
+    let tz = 2.0 * (x * v[1] - y * v[0]);
+    [
+        v[0] + w * tx + (y * tz - z * ty),
+        v[1] + w * ty + (z * tx - x * tz),
+        v[2] + w * tz + (x * ty - y * tx),
+    ]
+}
+
+pub fn quat_from_rotation_vector(rv: [f64; 3]) -> [f64; 4] {
+    let angle = (rv[0] * rv[0] + rv[1] * rv[1] + rv[2] * rv[2]).sqrt();
+    if angle < 1e-12 {
+        return quat_normalize([1.0, 0.5 * rv[0], 0.5 * rv[1], 0.5 * rv[2]]);
+    }
+    let half = 0.5 * angle;
+    let s = half.sin() / angle;
+    [half.cos(), rv[0] * s, rv[1] * s, rv[2] * s]
+}
+
+pub fn quat_from_vertical(direction: [f64; 3]) -> [f64; 4] {
+    let n = norm3(direction);
+    if n < 1e-12 {
+        return [1.0, 0.0, 0.0, 0.0];
+    }
+    let d = [direction[0] / n, direction[1] / n, direction[2] / n];
+    let dot = d[2].clamp(-1.0, 1.0);
+    if dot > 1.0 - 1e-12 {
+        return [1.0, 0.0, 0.0, 0.0];
+    }
+    if dot < -1.0 + 1e-12 {
+        return [0.0, 1.0, 0.0, 0.0];
+    }
+    let axis = [-d[1], d[0], 0.0];
+    let axis_norm = norm3(axis);
+    let angle = dot.acos();
+    let s = (0.5 * angle).sin() / axis_norm;
+    quat_normalize([(0.5 * angle).cos(), axis[0] * s, axis[1] * s, axis[2] * s])
+}
+
+pub fn quat_tilt_cos(q: [f64; 4]) -> f64 {
+    let qn = quat_normalize(q);
+    1.0 - 2.0 * (qn[1] * qn[1] + qn[2] * qn[2])
+}
+
+pub fn dual_quat_from_pose(q: [f64; 4], translation: [f64; 3]) -> DualQuat {
+    let real = quat_normalize(q);
+    let half_t = [0.0, 0.5 * translation[0], 0.5 * translation[1], 0.5 * translation[2]];
+    DualQuat { real, dual: quat_multiply(half_t, real) }
+}
+
+pub fn dual_quat_multiply(a: DualQuat, b: DualQuat) -> DualQuat {
+    let first = quat_multiply(a.real, b.dual);
+    let second = quat_multiply(a.dual, b.real);
+    DualQuat {
+        real: quat_multiply(a.real, b.real),
+        dual: [first[0] + second[0], first[1] + second[1], first[2] + second[2], first[3] + second[3]],
+    }
+}
+
+pub fn dual_quat_normalize(dq: DualQuat) -> DualQuat {
+    let n = (dq.real[0] * dq.real[0] + dq.real[1] * dq.real[1] + dq.real[2] * dq.real[2] + dq.real[3] * dq.real[3]).sqrt().max(1e-12);
+    let real = [dq.real[0] / n, dq.real[1] / n, dq.real[2] / n, dq.real[3] / n];
+    let dot = real[0] * dq.dual[0] + real[1] * dq.dual[1] + real[2] * dq.dual[2] + real[3] * dq.dual[3];
+    let dual = [
+        (dq.dual[0] - dot * real[0]) / n,
+        (dq.dual[1] - dot * real[1]) / n,
+        (dq.dual[2] - dot * real[2]) / n,
+        (dq.dual[3] - dot * real[3]) / n,
+    ];
+    DualQuat { real, dual }
+}
+
+pub fn dual_quat_to_pose(dq: DualQuat) -> ([f64; 4], [f64; 3]) {
+    let unit = dual_quat_normalize(dq);
+    let translation = quat_multiply(unit.dual, quat_conjugate(unit.real));
+    (unit.real, [2.0 * translation[1], 2.0 * translation[2], 2.0 * translation[3]])
+}
+
+pub fn dual_quat_transform_point(dq: DualQuat, point: [f64; 3]) -> [f64; 3] {
+    let (attitude, position) = dual_quat_to_pose(dq);
+    let rotated = quat_rotate(attitude, point);
+    [rotated[0] + position[0], rotated[1] + position[1], rotated[2] + position[2]]
+}
+
+pub fn dual_quat_pose_error(a: DualQuat, b: DualQuat) -> ([f64; 3], f64) {
+    let inverse_a = DualQuat { real: quat_conjugate(a.real), dual: quat_conjugate(a.dual) };
+    let relative = dual_quat_normalize(dual_quat_multiply(inverse_a, b));
+    let translation = quat_multiply(relative.dual, quat_conjugate(relative.real));
+    let w = relative.real[0].abs().min(1.0);
+    ([2.0 * translation[1], 2.0 * translation[2], 2.0 * translation[3]], 2.0 * w.acos())
+}
+
+pub fn hazard_clearance(position: [f64; 3], hazard: TerrainHazard) -> f64 {
+    match hazard {
+        TerrainHazard::Cylinder { center_xy, radius_m, top_m } => {
+            if position[2] > top_m {
+                return f64::INFINITY;
+            }
+            ((position[0] - center_xy[0]).hypot(position[1] - center_xy[1])) - radius_m
+        }
+        TerrainHazard::Cone { center_xy, base_radius_m, height_m, slope } => {
+            if position[2] > height_m {
+                return f64::INFINITY;
+            }
+            let local_radius = base_radius_m + (height_m - position[2]) * slope;
+            ((position[0] - center_xy[0]).hypot(position[1] - center_xy[1])) - local_radius
+        }
+    }
+}
+
+pub fn min_hazard_clearance(position: [f64; 3], hazards: &[TerrainHazard]) -> f64 {
+    let mut best = f64::INFINITY;
+    for hazard in hazards {
+        best = best.min(hazard_clearance(position, *hazard));
+    }
+    best
+}
+
+pub fn hazard_gradient(position: [f64; 3], hazard: TerrainHazard) -> [f64; 3] {
+    let (center, slope) = match hazard {
+        TerrainHazard::Cylinder { center_xy, .. } => (center_xy, 0.0),
+        TerrainHazard::Cone { center_xy, slope, .. } => (center_xy, slope),
+    };
+    let dx = position[0] - center[0];
+    let dy = position[1] - center[1];
+    let lateral = dx.hypot(dy);
+    let (nx, ny) = if lateral > 1e-9 { (dx / lateral, dy / lateral) } else { (1.0, 0.0) };
+    [nx, ny, slope]
+}
+
+pub fn project_hazard(position: [f64; 3], hazard: TerrainHazard, margin_m: f64) -> [f64; 3] {
+    let clearance = hazard_clearance(position, hazard) - margin_m;
+    if !(clearance < 0.0) || !clearance.is_finite() {
+        return position;
+    }
+    let gradient = hazard_gradient(position, hazard);
+    let norm_sq = gradient[0] * gradient[0] + gradient[1] * gradient[1] + gradient[2] * gradient[2];
+    if norm_sq < 1e-18 {
+        return position;
+    }
+    let step = -clearance / norm_sq;
+    [position[0] + step * gradient[0], position[1] + step * gradient[1], position[2] + step * gradient[2]]
+}
+
+pub fn project_hazards(position: [f64; 3], hazards: &[TerrainHazard], margin_m: f64) -> [f64; 3] {
+    let mut projected = position;
+    for _sweep in 0..2 {
+        for hazard in hazards {
+            projected = project_hazard(projected, *hazard, margin_m);
+        }
+    }
+    projected
+}
+
+pub fn slosh_step(state: [f64; 4], lateral_accel: [f64; 2], h: f64, model: &SloshModel) -> [f64; 4] {
+    let w = model.frequency_rad_s;
+    let zeta = model.damping_ratio;
+    let wd = w * (1.0 - zeta * zeta).max(1e-12).sqrt();
+    let decay = (-zeta * w * h).exp();
+    let cos = (wd * h).cos();
+    let sin = (wd * h).sin();
+    let a00 = decay * (cos + (zeta * w * sin) / wd);
+    let a01 = decay * (sin / wd);
+    let a10 = -decay * ((w * w * sin) / wd);
+    let a11 = decay * (cos - (zeta * w * sin) / wd);
+    let mut out = [0.0; 4];
+    for axis in 0..2 {
+        let steady = -lateral_accel[axis] / (w * w);
+        let d0 = state[axis] - steady;
+        let d1 = state[2 + axis];
+        out[axis] = steady + a00 * d0 + a01 * d1;
+        out[2 + axis] = a10 * d0 + a11 * d1;
+    }
+    out
+}
+
+pub fn rigid_body_derivative(x: &[f64; 18], c: &[f64; 7], plant: &DescentPlant) -> [f64; 18] {
+    let q = quat_normalize([x[6], x[7], x[8], x[9]]);
+    let w = [x[10], x[11], x[12]];
+    let mass = x[13];
+    let u = [c[0], c[1], c[2]];
+    let gamma = c[3];
+    let tau_rcs = [c[4], c[5], c[6]];
+    let inertia = plant.inertia;
+    let slosh = plant.slosh;
+
+    let thrust_body = [mass * u[0], mass * u[1], mass * u[2]];
+    let tau_gimbal = [plant.gimbal_lever_m * thrust_body[1], -plant.gimbal_lever_m * thrust_body[0], 0.0];
+    let slosh_mass = slosh.mass_fraction * (mass - plant.dry_mass_kg).max(0.0);
+    let ks = slosh_mass * slosh.frequency_rad_s * slosh.frequency_rad_s;
+    let force_slosh = [ks * x[14], ks * x[15], 0.0];
+    let tau_slosh = [
+        -slosh.lever_m * force_slosh[1] - slosh.active_damping_gain * x[17],
+        slosh.lever_m * force_slosh[0] - slosh.active_damping_gain * x[16],
+        0.0,
+    ];
+    let jw = [inertia[0] * w[0], inertia[1] * w[1], inertia[2] * w[2]];
+    let gyro = [w[1] * jw[2] - w[2] * jw[1], w[2] * jw[0] - w[0] * jw[2], w[0] * jw[1] - w[1] * jw[0]];
+    let tau_total = [
+        tau_gimbal[0] + tau_rcs[0] + tau_slosh[0],
+        tau_gimbal[1] + tau_rcs[1] + tau_slosh[1],
+        tau_gimbal[2] + tau_rcs[2] + tau_slosh[2],
+    ];
+    let w_dot = [
+        (tau_total[0] - gyro[0]) / inertia[0],
+        (tau_total[1] - gyro[1]) / inertia[1],
+        (tau_total[2] - gyro[2]) / inertia[2],
+    ];
+    let thrust_inertial = quat_rotate(q, u);
+    let a_inertial = [thrust_inertial[0], thrust_inertial[1], thrust_inertial[2] - plant.gravity];
+    let q_omega = quat_multiply(q, [0.0, w[0], w[1], w[2]]);
+    let a_body = quat_rotate(quat_conjugate(q), a_inertial);
+    let mass_dot = (-mass * gamma) / (plant.isp_s * DESCENT_G0);
+    let ws = slosh.frequency_rad_s;
+    let zeta = slosh.damping_ratio;
+    let slosh_accel = [
+        -ws * ws * x[14] - 2.0 * zeta * ws * x[16] - a_body[0],
+        -ws * ws * x[15] - 2.0 * zeta * ws * x[17] - a_body[1],
+    ];
+    [
+        x[3], x[4], x[5],
+        a_inertial[0], a_inertial[1], a_inertial[2],
+        0.5 * q_omega[0], 0.5 * q_omega[1], 0.5 * q_omega[2], 0.5 * q_omega[3],
+        w_dot[0], w_dot[1], w_dot[2],
+        mass_dot,
+        x[16], x[17],
+        slosh_accel[0], slosh_accel[1],
+    ]
+}
+
+fn integration_derivative(x: &[f64; 18], c: &[f64; 7], plant: &DescentPlant) -> [f64; 18] {
+    let mut derivative = rigid_body_derivative(x, c, plant);
+    derivative[14] = 0.0;
+    derivative[15] = 0.0;
+    derivative[16] = 0.0;
+    derivative[17] = 0.0;
+    derivative
+}
+
+pub fn descent_rk4_step(x: &[f64; 18], c: &[f64; 7], dt: f64, plant: &DescentPlant, substeps: usize) -> [f64; 18] {
+    let steps = substeps.max(1);
+    let h = dt / steps as f64;
+    let mut state = *x;
+    for _s in 0..steps {
+        let k1 = integration_derivative(&state, c, plant);
+        let mut probe = state;
+        for i in 0..18 { probe[i] += 0.5 * h * k1[i]; }
+        let k2 = integration_derivative(&probe, c, plant);
+        for i in 0..18 { probe[i] = state[i] + 0.5 * h * k2[i]; }
+        let k3 = integration_derivative(&probe, c, plant);
+        for i in 0..18 { probe[i] = state[i] + h * k3[i]; }
+        let k4 = integration_derivative(&probe, c, plant);
+        for i in 0..18 {
+            state[i] += (h / 6.0) * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i]);
+        }
+        let q = quat_normalize([state[6], state[7], state[8], state[9]]);
+        state[6] = q[0]; state[7] = q[1]; state[8] = q[2]; state[9] = q[3];
+        if !(state[13] > plant.dry_mass_kg) {
+            state[13] = plant.dry_mass_kg;
+        }
+        for a in 0..3 {
+            let rate = state[10 + a];
+            state[10 + a] = if rate.is_finite() { rate.clamp(-10.0, 10.0) } else { 0.0 };
+        }
+        let u = [c[0], c[1], c[2]];
+        let thrust_inertial = quat_rotate(q, u);
+        let a_body = quat_rotate(quat_conjugate(q), [thrust_inertial[0], thrust_inertial[1], thrust_inertial[2] - plant.gravity]);
+        let slosh = slosh_step([state[14], state[15], state[16], state[17]], [a_body[0], a_body[1]], h, &plant.slosh);
+        state[14] = slosh[0]; state[15] = slosh[1]; state[16] = slosh[2]; state[17] = slosh[3];
+    }
+    state
+}
 
 #[cfg(test)]
 mod tests {
@@ -583,7 +905,7 @@ pub fn lambert(
     Some((v1, v2))
 }
 
-/// Lyapunov function V = Â½ Ï‰áµ€IÏ‰ + kq[(1-q0)Â² + qváµ€qv].
+/// Lyapunov function V = ½ ωᵀIω + kq[(1-q0)² + qvᵀqv].
 pub fn lyapunov_energy(q: [f64; 4], omega: [f64; 3], inertia: [f64; 3], kq: f64) -> f64 {
     let qn = quat_normalize(q);
     let q0 = qn[0].abs();
@@ -3100,4 +3422,175 @@ mod shared_astro_vectors {
             assert!(close(result.max_glideslope_violation_m, expected.get("maxGlideslopeViolationM").num()));
         }
     }
+    // ---------------------- 6-DOF descent parity ----------------------
+
+    impl Json {
+        fn vec4(&self) -> [f64; 4] {
+            let items = self.arr();
+            [items[0].num(), items[1].num(), items[2].num(), items[3].num()]
+        }
+    }
+
+    fn descent_fixture() -> Json {
+        let raw = fs::read_to_string("../shared/descent6dof-vectors.json").expect("read descent fixture");
+        Parser::new(&raw).parse()
+    }
+
+    fn close_tol(a: f64, b: f64, tol: f64) -> bool {
+        (a - b).abs() <= tol * 1.0f64.max(a.abs()).max(b.abs())
+    }
+
+    fn slosh_model_of(node: &Json) -> SloshModel {
+        SloshModel {
+            frequency_rad_s: node.get("frequencyRadS").num(),
+            damping_ratio: node.get("dampingRatio").num(),
+            mass_fraction: node.get("massFraction").num(),
+            lever_m: node.get("leverM").num(),
+            active_damping_gain: node.get("activeDampingGain").num(),
+        }
+    }
+
+    fn plant_of(node: &Json) -> DescentPlant {
+        DescentPlant {
+            inertia: node.get("inertia").vec3(),
+            gimbal_lever_m: node.get("gimbalLeverM").num(),
+            isp_s: node.get("ispS").num(),
+            gravity: node.get("gravity").num(),
+            dry_mass_kg: node.get("dryMassKg").num(),
+            torque_max_nm: node.get("torqueMaxNm").num(),
+            slosh: slosh_model_of(node.get("slosh")),
+        }
+    }
+
+    fn hazard_of(node: &Json) -> TerrainHazard {
+        let center = node.get("centerXy").arr();
+        let center_xy = [center[0].num(), center[1].num()];
+        if node.get("kind").string() == "cylinder" {
+            TerrainHazard::Cylinder { center_xy, radius_m: node.get("radiusM").num(), top_m: node.get("topM").num() }
+        } else {
+            TerrainHazard::Cone {
+                center_xy,
+                base_radius_m: node.get("baseRadiusM").num(),
+                height_m: node.get("heightM").num(),
+                slope: node.get("slope").num(),
+            }
+        }
+    }
+
+    #[test]
+    fn descent_dual_quaternion_matches_shared_vectors() {
+        let root = descent_fixture();
+        let tol = root.get("tolerance").num();
+        for case in root.get("dualQuaternion").arr() {
+            let attitude = case.get("attitude").vec4();
+            let translation = case.get("translation").vec3();
+            let pose = dual_quat_from_pose(attitude, translation);
+            let (round_attitude, round_position) = dual_quat_to_pose(pose);
+            let expected_pose = case.get("expectedPose");
+            for i in 0..4 {
+                assert!(close_tol(round_attitude[i], expected_pose.get("attitude").arr()[i].num(), tol));
+            }
+            for i in 0..3 {
+                assert!(close_tol(round_position[i], expected_pose.get("position").arr()[i].num(), tol));
+            }
+            let second = dual_quat_from_pose(case.get("secondAttitude").vec4(), case.get("secondTranslation").vec3());
+            let composed = dual_quat_multiply(pose, second);
+            let expected = case.get("expectedComposed");
+            for i in 0..4 {
+                assert!(close_tol(composed.real[i], expected.get("real").arr()[i].num(), tol), "real[{i}]");
+                assert!(close_tol(composed.dual[i], expected.get("dual").arr()[i].num(), tol), "dual[{i}]");
+            }
+            let point = dual_quat_transform_point(pose, case.get("point").vec3());
+            for i in 0..3 {
+                assert!(close_tol(point[i], case.get("expectedPoint").arr()[i].num(), tol));
+            }
+            let (error_position, error_angle) = dual_quat_pose_error(pose, composed);
+            for i in 0..3 {
+                assert!(close_tol(error_position[i], case.get("expectedError").get("position").arr()[i].num(), tol));
+            }
+            assert!(close_tol(error_angle, case.get("expectedError").get("angleRad").num(), tol));
+        }
+    }
+
+    #[test]
+    fn descent_hazard_projection_matches_shared_vectors() {
+        let root = descent_fixture();
+        let tol = root.get("tolerance").num();
+        for case in root.get("hazardProjection").arr() {
+            let hazards: Vec<TerrainHazard> = case.get("hazards").arr().iter().map(hazard_of).collect();
+            let projected = project_hazards(case.get("position").vec3(), &hazards, case.get("marginM").num());
+            for i in 0..3 {
+                assert!(close_tol(projected[i], case.get("expectedProjected").arr()[i].num(), tol), "projected[{i}]");
+            }
+            let clearance = min_hazard_clearance(projected, &hazards);
+            match case.get("expectedClearance") {
+                Json::Num(value) => assert!(close_tol(clearance, *value, tol), "{clearance} != {value}"),
+                _ => assert!(clearance.is_infinite()),
+            }
+            let cylinder = hazard_clearance(projected, hazards[0]);
+            match case.get("expectedCylinderClearance") {
+                Json::Num(value) => assert!(close_tol(cylinder, *value, tol), "{cylinder} != {value}"),
+                _ => assert!(cylinder.is_infinite()),
+            }
+        }
+    }
+
+    #[test]
+    fn descent_slosh_matches_shared_vectors() {
+        let root = descent_fixture();
+        let tol = root.get("tolerance").num();
+        for case in root.get("slosh").arr() {
+            let model = slosh_model_of(case.get("model"));
+            let got = slosh_step(case.get("state").vec4(), {
+                let items = case.get("lateralAccel").arr();
+                [items[0].num(), items[1].num()]
+            }, case.get("h").num(), &model);
+            let expected = case.get("expected").arr();
+            for i in 0..4 {
+                assert!(close_tol(got[i], expected[i].num(), tol), "slosh[{i}]");
+            }
+        }
+    }
+
+    #[test]
+    fn descent_rigid_body_derivative_matches_shared_vectors() {
+        let root = descent_fixture();
+        let tol = root.get("tolerance").num();
+        for case in root.get("rigidBodyDerivative").arr() {
+            let state_values = case.get("state").numbers();
+            let control_values = case.get("control").numbers();
+            let mut state = [0.0f64; 18];
+            let mut control = [0.0f64; 7];
+            for i in 0..18 { state[i] = state_values[i]; }
+            for i in 0..7 { control[i] = control_values[i]; }
+            let got = rigid_body_derivative(&state, &control, &plant_of(case.get("plant")));
+            let expected = case.get("expected").arr();
+            for i in 0..18 {
+                assert!(close_tol(got[i], expected[i].num(), tol), "derivative[{i}]: {} != {}", got[i], expected[i].num());
+            }
+        }
+    }
+
+    #[test]
+    fn descent_rk4_matches_shared_vectors() {
+        let root = descent_fixture();
+        let tol = root.get("tolerance").num();
+        for case in root.get("rk4Step").arr() {
+            let state_values = case.get("state").numbers();
+            let control_values = case.get("control").numbers();
+            let mut state = [0.0f64; 18];
+            let mut control = [0.0f64; 7];
+            for i in 0..18 { state[i] = state_values[i]; }
+            for i in 0..7 { control[i] = control_values[i]; }
+            let got = descent_rk4_step(&state, &control, case.get("dt").num(), &plant_of(case.get("plant")), case.get("substeps").num() as usize);
+            let expected = case.get("expected").arr();
+            for i in 0..18 {
+                assert!(close_tol(got[i], expected[i].num(), tol), "rk4[{i}]: {} != {}", got[i], expected[i].num());
+            }
+        }
+    }
+
+
 }
+
+

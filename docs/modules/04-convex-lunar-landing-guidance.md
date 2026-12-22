@@ -917,3 +917,174 @@ The 32-bit LCG and RK4 are deliberately integer/float reproducible so that
 | Non-determinism | Hidden RNG or unordered iteration | Fixed loops, no RNG | Two runs return identical `propellantKg` and `admmIterations` |
 | Losslessness unproven | Relaxed optimum has `||u|| < Gamma` | Report the certificate | `max_k(||u_k|| - Gamma_k) < 1e-3` |
 | Dispersion fixture drift | Different PRNG or rounding | 32-bit LCG, exact sample order | Go golden parity at `1e-9` for ellipse axes, `1e-8` for positions |
+
+## 6. 6-DOF coupled descent with terrain-hazard avoidance (shipped)
+
+> **Status: shipped.** `src/sim/poweredDescent6dof.ts` (dual-quaternion pose
+> algebra, Euler rigid-body plant, hazard map, trust-region SCvx), UI
+> `src/components/LandingSepPanel.tsx`, parity kernels in
+> `api/py/descent_6dof.py`, `rust-orbital/src/lib.rs` and
+> `internal/descent6dof/`, golden fixture `shared/descent6dof-vectors.json`.
+
+### 6.1 Why a second layer on top of LCvx
+
+The LCvx solver is a 3-DOF point-mass guidance law: it knows thrust, mass and
+a glideslope, but not which way the vehicle points, how fast it can rotate, how
+much RCS torque it can spend, or that a boulder field sits across the nominal
+path. The 6-DOF layer keeps the convex solution as its seed and adds:
+
+- a rigid-body attitude with inertia and gyroscopic coupling;
+- a thrust vector that can only act along the body axis (plus a gimbal);
+- actuator limits: thrust box, gimbal envelope, tilt envelope, angular-rate
+  limit, RCS torque limit;
+- propellant slosh with passive baffle damping and an active RCS damper;
+- a LiDAR/DEM hazard map of keep-out cylinders and cones.
+
+### 6.2 Plant model (18 states)
+
+```text
+x = [ r(3) v(3) q(4) omega(3) m s(2) sdot(2) ]     18 states
+c = [ u(3) Gamma tau_rcs(3) ]                       7 controls
+```
+
+- Translation `vdot = R(q) u + g`, `rdot = v`, `mdot = -m Gamma / (Isp g0)`.
+- Euler rigid body
+  `J omegadot + omega x (J omega) = r_gimbal x T + tau_rcs + tau_slosh`,
+  with `T = m u` and `r_gimbal = [0, 0, -lever]`.
+- Slosh oscillator `sddot + 2 zeta omega_s sdot + omega_s^2 s = -a_body,xy`
+  with spring force `k_s s` feeding back into the attitude torque and an
+  active damping torque `-k_d sdot`.
+- Integration: classical RK4 with quaternion renormalization, a dry-mass floor
+  and a rate guard. The slosh oscillator is **not** integrated with RK4: at
+  guidance step sizes `h omega_s >> 1`, RK4 is unconditionally unstable for the
+  oscillator. It uses the exact ZOH solution
+  `x(h) = x_ss + exp(M h)(x0 - x_ss)` instead, which is stable for any `h`.
+
+### 6.3 Multi-rate attitude loop
+
+Guidance nodes are tens of seconds apart; the attitude loop must settle in
+seconds. The descent plant therefore runs a fast inner loop at every
+integration substep (default `h = 0.5 s`):
+
+1. resolve the desired inertial thrust into the body frame with the current
+   (or substep-midpoint) attitude;
+2. slew body z toward the thrust direction with a bounded rate command;
+3. allocate the RCS torque from the Euler equation
+   `tau = J (omega_cmd - omega)/h + omega x J omega - r_gimbal x T - tau_slosh`,
+   clamped to the RCS limit;
+4. clamp the engine deflection to the gimbal envelope.
+
+The guidance itself is a trust-region SCvx over the translational state
+`[r, v, ln m]` with control `[thrust(3N), Gamma(N)]`, which is the same affine
+ZOH structure as the LCvx solver. The attitude is slaved to the thrust
+direction, and its limits are evaluated on the integrated 6-DOF trajectory.
+
+### 6.4 Terrain hazard map and successive convexification
+
+```ts
+export type TerrainHazard =
+  | { kind: 'cylinder'; centerXy: [number, number]; radiusM: number; topM: number }
+  | { kind: 'cone'; centerXy: [number, number]; baseRadiusM: number; heightM: number; slope: number };
+
+export function hazardClearanceM(position: Vec3, hazard: TerrainHazard): number;
+export function projectHazards(position: Vec3, hazards: TerrainHazard[], marginM: number): Vec3;
+```
+
+The keep-out condition `|| r_xy - c || >= R` is non-convex. At each SCvx
+iteration it is linearized at the reference point as the half-space
+`n^T (r - c) >= R` with `n = (r_ref - c) / ||r_ref - c||` (the outer
+approximation, i.e. conservative), and the convex subproblem includes:
+thrust cap `||u|| <= Gamma`, tilt cone `u_z >= Gamma cos(theta_max)`,
+mass-dependent thrust box, glideslope cone, hazard half-spaces, a position
+trust region and a proximity term on the control step.
+
+The subproblem is solved as a penalty-SCvx: the terminal pinpoint equality is
+handled through a null-space parameterization `dU = Up + Z w` (with a virtual
+control slack `Up` from a large terminal penalty), and `w` is optimized by
+deterministic Adam on an increasing quadratic penalty. The outer loop accepts a
+step only when the nonlinear 6-DOF merit improves and adapts the trust radius
+from the predicted-versus-actual reduction ratio. A final aim-correction pass
+shifts the target by the observed miss so the realized attitude lag does not
+bias the touchdown point.
+
+### 6.5 Dual quaternions
+
+Poses are represented as unit dual quaternions `dq = q + eps (1/2 t q)`.
+`dualQuatFromPose`, `dualQuatMultiply`, `dualQuatNormalize`, `dualQuatToPose`,
+`dualQuatTransformPoint`, `dualQuatScrewInterpolate` and `dualQuatPoseError`
+are the pose algebra used by the solver output, the terminal pose error and the
+UI. The attitude itself is integrated as a quaternion; the dual quaternion is
+the pose manifold used for composition and error metrics.
+
+### 6.6 Public contracts
+
+```ts
+export interface Descent6DofConfig {
+  initialState: Descent6DofState;      // r, v, q, omega, mass, slosh, slosh rate
+  inertia: RigidBodyInertia;           // dry mass, inertia, gimbal lever, Isp
+  limits: ActuatorLimits;              // thrust box, gimbal, tilt, rate, torque
+  slosh: SloshModel;                  // frequency, damping, mass fraction, lever
+  hazards: TerrainHazard[];
+  landingPadM?: Vec3;
+  nodes?: number;                     // default 10
+  horizonS?: number;                  // default 240
+  scpIterations?: number;             // default 6
+  admmIterations?: number;            // inner penalty iterations
+  trustRegionInitialM?: number;
+  hazardMarginM?: number;
+}
+
+export interface Descent6DofSolution {
+  nodes: Descent6DofNode[];
+  propellantKg: number;
+  terminalPositionErrorM: number;
+  terminalVelocityMS: number;
+  terminalTiltDeg: number;
+  terminalRateRadS: number;
+  maxTiltDeg: number;
+  maxRateRadS: number;
+  maxGimbalDeg: number;
+  maxTorqueNm: number;
+  minHazardClearanceM: number;
+  maxHazardIntrusionM: number;
+  hazardDivertM: number;
+  sloshEnergyInitialJ: number;
+  sloshEnergyFinalJ: number;
+  sloshDampingRatio: number;
+  scpIterations: number;
+  acceptedSteps: number;
+  trustRegionM: number;
+  admmPrimalResidual: number;
+  admmPositionResidual: number;
+  hazardActiveNodes: number;
+  converged: boolean;
+}
+```
+
+### 6.7 Parity rules and verification
+
+`shared/descent6dof-vectors.json` is generated from the TypeScript kernels and
+verified by Python (`tests/python/test_descent_6dof.py`), Rust
+(`rust-orbital/src/lib.rs`) and Go (`internal/descent6dof`). The fixture covers
+the deterministic kernels only, never a chaotic outer iteration:
+
+| Fixture section | Contents |
+| --- | --- |
+| `dualQuaternion` | pose round trip, composition, point transform, pose error |
+| `hazardProjection` | cylinder/cone clearance and half-space projection |
+| `slosh` | exact ZOH oscillator step |
+| `rigidBodyDerivative` | all 18 derivatives for a tilted, sloshing, gimbaled state |
+| `rk4Step` | one RK4 step including the exact slosh update |
+
+The SCvx outer loop is intentionally not a parity target: accept/reject
+decisions amplify last-bit floating-point differences, so its invariants are
+physical (hazard clearance, limit envelope, terminal gate), not bit-exact.
+
+```powershell
+cargo test -q
+go vet ./...; go test ./...
+python -m pytest tests/python -q
+npx vitest run
+npm run check:graph
+npm run build
+```

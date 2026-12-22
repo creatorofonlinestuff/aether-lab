@@ -4219,6 +4219,10 @@ input[type='range']::-moz-range-thumb {
   background: linear-gradient(to top, #c98a5e, #62d9ef);
 }
 
+.throttle-bar-attitude {
+  background: linear-gradient(to top, #62d9ef, #ffb454);
+}
+
 .landing-metrics {
   display: flex;
   flex-wrap: wrap;

@@ -21,7 +21,7 @@ Read the matching blueprint before changing a subsystem:
 | `01-cr3bp-stm-and-nrho-manifolds.md` | DOP853, 42-state variational STM, Jacobi conservation, halo shooting, manifolds, multiple shooting |
 | `02-mekf-ukf-anomaly-navigation.md` | Multiplicative EKF, sigma-point UKF, innovation gating, NEES, fault drills |
 | `03-formation-gnc-lambert-and-sep.md` | Tschauner-Hempel STM, DARE/LQR, keep-out, multi-rev Lambert, SEP primer vector |
-| `04-convex-lunar-landing-guidance.md` | LCvx powered descent, projected ADMM + SOC projection, TOF bisection, dispersion ellipses |
+| `04-convex-lunar-landing-guidance.md` | LCvx powered descent, projected ADMM + SOC projection, TOF bisection, dispersion ellipses; 6-DOF SCvx with hazard avoidance, Euler rigid body, dual quaternions |
 | `05-elias-fano-ephemeris-and-isl-graph.md` | Delta-ZigZag + Elias-Fano codec, CSR ISL graph, GDOP/PDOP, link budget, PCG64/Merkle |
 | `06-mission-control-ui-and-mobile-rail.md` | Cislunar Lab tabs, Director sheets, 34 px mobile rail, WebGL lifecycle invariants |
 
@@ -144,3 +144,8 @@ Vercel CLI auth is separate from app runtime; no secrets are baked in.
   (universal Lambert seed + CR3BP multiple-shooting correction, porkchop).
   Dispersion: `src/sim/monteCarloDispersion.ts` with Go parity in
   `internal/dispersion/montecarlo.go` and a shared golden fixture.
+- 6-DOF descent: `src/sim/poweredDescent6dof.ts` (dual-quaternion pose algebra,
+  Euler rigid body with gimbal/RCS/slosh torques, hazard keep-out map,
+  trust-region SCvx). Parity kernels: `api/py/descent_6dof.py`,
+  `rust-orbital/src/lib.rs` and `internal/descent6dof/` against
+  `shared/descent6dof-vectors.json`. UI card in `LandingSepPanel`.

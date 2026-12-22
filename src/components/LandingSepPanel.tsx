@@ -1,11 +1,17 @@
 import { useDeferredValue, useMemo, useState } from 'react';
-import { AlertTriangle, Radio, Rocket, Satellite } from 'lucide-react';
+import { AlertTriangle, Radio, Rocket, Satellite, Shield, ShieldOff } from 'lucide-react';
 import {
   landingNodesFromFixedTime,
   solveLunarLandingFixedTime,
   type LandingNode,
   type LunarLandingConfig,
 } from '../sim/lunarLandingGnc';
+import {
+  solvePoweredDescent6Dof,
+  type Descent6DofConfig,
+  type Descent6DofSolution,
+  type TerrainHazard,
+} from '../sim/poweredDescent6dof';
 import { solveLambertMultiRev } from '../sim/multiRevLambert';
 import { planSepSpiral } from '../sim/lowThrustSep';
 import { Mekf, quatFromRotationVector, quatMultiply, type Vec3 } from '../sim/navigationFilter';
@@ -16,6 +22,7 @@ import { Progress } from './ui/progress';
 import { Slider } from './ui/slider';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
 import { Alert, AlertDescription, AlertTitle } from './ui/alert';
+import { Switch } from './ui/switch';
 
 const PAD: [number, number, number] = [0, 0, -1737.4];
 // One relay over the south pole and three in a ring: a well-conditioned
@@ -39,6 +46,39 @@ const LANDING_BASE: LunarLandingConfig = {
   rhoPosition: 10,
   glideslopeFromVerticalDeg: 85,
   polishIterations: 3000,
+};
+
+const HAZARD_FIELD: TerrainHazard[] = [
+  { kind: 'cylinder', centerXy: [3200, 1600], radiusM: 520, topM: 1250 },
+  { kind: 'cone', centerXy: [1600, 800], baseRadiusM: 260, heightM: 1400, slope: 0.28 },
+];
+
+const DESCENT_6DOF_BASE: Descent6DofConfig = {
+  initialState: {
+    positionM: [6000, 3000, 2200],
+    velocityMS: [-45, -25, -30],
+    attitude: [1, 0, 0, 0],
+    angularVelocityRadS: [0, 0, 0],
+    massKg: 1500,
+    sloshM: [0, 0],
+    sloshVelocityMS: [0, 0],
+  },
+  inertia: { dryMassKg: 700, inertiaKgM2: [2500, 2600, 1800], gimbalLeverM: 0.15, ispS: 311 },
+  limits: { thrustMaxN: 16000, thrustMinN: 1000, gimbalMaxDeg: 12, tiltMaxDeg: 25, rateMaxDegS: 20, rcsTorqueMaxNm: 800 },
+  slosh: { frequencyRadS: 1.9, dampingRatio: 0.08, massFraction: 0.15, leverM: 1.4, activeDampingGain: 120 },
+  hazards: HAZARD_FIELD,
+  landingPadM: [0, 0, 0],
+  nodes: 10,
+  horizonS: 240,
+  scpIterations: 8,
+  admmIterations: 400,
+  admmTolerance: 1e-4,
+  rhoControl: 1,
+  rhoPosition: 10,
+  trustRegionInitialM: 500,
+  hazardMarginM: 15,
+  integrationSubsteps: 48,
+  attitudeTimeConstantS: 8,
 };
 
 const SEP_CONFIG = {
@@ -187,6 +227,158 @@ function DescentPlot({ nodes }: { nodes: LandingNode[] }) {
   );
 }
 
+function HazardDescentPlot({ solution, hazards }: { solution: Descent6DofSolution; hazards: TerrainHazard[] }) {
+  const width = 320;
+  const height = 190;
+  const pad = 16;
+  const points: [number, number][] = solution.nodes.map((node) => [node.positionM[0], node.positionM[1]]);
+  const footprints = hazards.map((hazard) => ({
+    x: hazard.centerXy[0],
+    y: hazard.centerXy[1],
+    radius: hazard.kind === 'cylinder' ? hazard.radiusM : hazard.baseRadiusM,
+    kind: hazard.kind,
+  }));
+  const xs = [...points.map((point) => point[0]), ...footprints.flatMap((f) => [f.x - f.radius, f.x + f.radius]), 0];
+  const ys = [...points.map((point) => point[1]), ...footprints.flatMap((f) => [f.y - f.radius, f.y + f.radius]), 0];
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  const span = Math.max(maxX - minX, maxY - minY, 1);
+  const scale = Math.min((width - 2 * pad) / span, (height - 2 * pad) / span);
+  const project = ([x, y]: [number, number]): [number, number] => [
+    pad + (x - minX) * scale,
+    height - pad - (y - minY) * scale,
+  ];
+  const path = points
+    .map((point, index) => {
+      const [x, y] = project(point);
+      return `${index === 0 ? 'M' : 'L'}${x.toFixed(2)},${y.toFixed(2)}`;
+    })
+    .join(' ');
+  const [startX, startY] = project(points[0]);
+  const [padX, padY] = project([0, 0]);
+  return (
+    <div className="cislunar-plot">
+      <svg className="descent-plot" viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Top-down 6-DOF descent track with terrain hazard footprints">
+        {[0.25, 0.5, 0.75].map((fraction) => (
+          <g key={fraction}>
+            <line x1={pad + fraction * (width - 2 * pad)} x2={pad + fraction * (width - 2 * pad)} y1={pad} y2={height - pad} className="viz-grid" />
+            <line x1={pad} x2={width - pad} y1={pad + fraction * (height - 2 * pad)} y2={pad + fraction * (height - 2 * pad)} className="viz-grid" />
+          </g>
+        ))}
+        {footprints.map((footprint, index) => {
+          const [cx, cy] = project([footprint.x, footprint.y]);
+          return (
+            <circle
+              key={index}
+              cx={cx}
+              cy={cy}
+              r={Math.max(2, footprint.radius * scale)}
+              fill={footprint.kind === 'cylinder' ? 'rgba(255,107,107,0.12)' : 'rgba(255,180,84,0.10)'}
+              stroke={footprint.kind === 'cylinder' ? '#ff6b6b' : '#ffb454'}
+              strokeWidth={0.9}
+              strokeDasharray="3 2"
+            />
+          );
+        })}
+        <line x1={startX} y1={startY} x2={padX} y2={padY} stroke="#5b6670" strokeWidth={0.8} strokeDasharray="2 3" />
+        <path d={path} fill="none" stroke="#62d9ef" strokeWidth={1.6} />
+        {points.map((point, index) => {
+          const [x, y] = project(point);
+          return <circle key={index} cx={x} cy={y} r={1.4} fill={index === points.length - 1 ? '#ffb454' : '#62d9ef'} />;
+        })}
+        <circle cx={padX} cy={padY} r={3} fill="none" stroke="#ffb454" strokeWidth={1.2} />
+        <text x={padX + 5} y={padY - 4} className="cislunar-label" fontSize={5}>PAD</text>
+      </svg>
+      <div className="cislunar-legend">
+        <span><i style={{ background: '#62d9ef' }} /> TRACK</span>
+        <span><i style={{ background: '#ff6b6b' }} /> BOULDER</span>
+        <span><i style={{ background: '#ffb454' }} /> CRATER CONE</span>
+        <span>TOP-DOWN XY</span>
+      </div>
+    </div>
+  );
+}
+
+function PoweredDescent6DofCard() {
+  const [hazardsEnabled, setHazardsEnabled] = useState(true);
+  const solution = useMemo(
+    () => solvePoweredDescent6Dof({ ...DESCENT_6DOF_BASE, hazards: hazardsEnabled ? HAZARD_FIELD : [] }),
+    [hazardsEnabled],
+  );
+  const terminal = solution.nodes[solution.nodes.length - 1];
+  const rateLimitRad = (DESCENT_6DOF_BASE.limits.rateMaxDegS * Math.PI) / 180;
+  const withinLimits =
+    solution.maxTiltDeg <= DESCENT_6DOF_BASE.limits.tiltMaxDeg + 1e-6 &&
+    solution.maxRateRadS <= rateLimitRad + 1e-6 &&
+    solution.maxTorqueNm <= DESCENT_6DOF_BASE.limits.rcsTorqueMaxNm + 1e-6 &&
+    solution.maxGimbalDeg <= DESCENT_6DOF_BASE.limits.gimbalMaxDeg + 1e-6;
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle><Shield size={12} /> 6-DOF Coupled Descent · SCvx</CardTitle>
+        <CardDescription>Euler rigid body · dual quaternion · gimbal + RCS · hazard half-spaces</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <div className="toggle-row">
+          <span>
+            <b>LIDAR / DEM HAZARD FIELD</b>
+            <small>Keep-out cylinders and cones linearized each SCvx iteration.</small>
+          </span>
+          <Switch checked={hazardsEnabled} onCheckedChange={setHazardsEnabled} aria-label="Toggle terrain hazard field" />
+        </div>
+        <HazardDescentPlot solution={solution} hazards={hazardsEnabled ? HAZARD_FIELD : []} />
+        <div className="throttle-bars" aria-label="Attitude tilt profile per node">
+          {solution.nodes.slice(0, -1).map((node, index) => (
+            <span
+              key={index}
+              className="throttle-bar throttle-bar-attitude"
+              style={{ height: `${Math.max(4, Math.min(100, (node.tiltDeg / Math.max(DESCENT_6DOF_BASE.limits.tiltMaxDeg, 1)) * 100))}%` }}
+            />
+          ))}
+        </div>
+        <div className="landing-metrics">
+          <Badge variant={solution.terminalPositionErrorM < 25 ? 'ok' : 'danger'}>POS {solution.terminalPositionErrorM.toFixed(3)} m</Badge>
+          <Badge variant={solution.terminalVelocityMS < 0.5 ? 'ok' : 'danger'}>VEL {solution.terminalVelocityMS.toFixed(3)} m/s</Badge>
+          <Badge variant={solution.maxTiltDeg <= DESCENT_6DOF_BASE.limits.tiltMaxDeg ? 'ok' : 'danger'}>TILT {solution.maxTiltDeg.toFixed(1)}°</Badge>
+          <Badge variant={solution.maxRateRadS <= rateLimitRad ? 'ok' : 'danger'}>RATE {((solution.maxRateRadS * 180) / Math.PI).toFixed(2)}°/s</Badge>
+          <Badge variant="outline">GIMBAL {solution.maxGimbalDeg.toFixed(1)}°</Badge>
+          <Badge variant="outline">RCS {solution.maxTorqueNm.toFixed(0)} N·m</Badge>
+          <Badge variant={solution.maxHazardIntrusionM <= 1e-6 ? 'ok' : 'amber'}>HAZ {Number.isFinite(solution.minHazardClearanceM) ? `${solution.minHazardClearanceM.toFixed(0)} m` : '--'}</Badge>
+          <Badge variant="cyan">DIVERT {solution.hazardDivertM.toFixed(0)} m</Badge>
+          <Badge variant="amber">PROP {solution.propellantKg.toFixed(1)} kg</Badge>
+          <Badge variant="outline">SLOSH {solution.sloshEnergyFinalJ.toFixed(1)} J · ζ {solution.sloshDampingRatio.toFixed(2)}</Badge>
+        </div>
+        <Alert variant={withinLimits ? 'success' : 'warning'}>
+          <AlertTriangle size={12} />
+          <AlertTitle>{withinLimits ? '6-DOF LIMITS WITHIN ENVELOPE' : 'LIMIT ENVELOPE EXCEEDED'}</AlertTitle>
+          <AlertDescription>
+            {solution.scpIterations} SCvx iters · {solution.acceptedSteps} accepted · trust {solution.trustRegionM.toFixed(0)} m · ADMM r_p {solution.admmPrimalResidual.toExponential(1)} · r_x {solution.admmPositionResidual.toFixed(1)}
+          </AlertDescription>
+        </Alert>
+        <div className="hint-note">
+          TERM DQ q=[{terminal.attitude.map((value) => value.toFixed(3)).join(', ')}] · t=[{terminal.positionM.map((value) => value.toFixed(1)).join(', ')}]
+        </div>
+        <div className="hint-flex">
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span className="hint-note">DUAL QUATERNION POSE · SCVX TRUST REGION</span>
+            </TooltipTrigger>
+            <TooltipContent>
+              The pose is a unit dual quaternion (rotation + translation). Each SCvx iteration linearizes the terrain
+              keep-outs as half-spaces and the 6-DOF flow around the reference, solves the convexified subproblem on the
+              terminal-pinpoint null space, and accepts the step only if the nonlinear merit improves. The attitude loop
+              allocates RCS torque through the Euler equation Jω̇ + ω×Jω = r<sub>gimbal</sub>×T + τ<sub>RCS</sub> + τ<sub>slosh</sub>.
+            </TooltipContent>
+          </Tooltip>
+          <Badge variant="outline">{hazardsEnabled ? <Shield size={9} /> : <ShieldOff size={9} />} {hazardsEnabled ? 'HAZARD AVOIDANCE ON' : 'HAZARD AVOIDANCE OFF'}</Badge>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
 export function LandingSepPanel() {
   const [timeOfFlight, setTimeOfFlight] = useState(300);
   const [lambertTof, setLambertTof] = useState(9000);
@@ -255,6 +447,8 @@ export function LandingSepPanel() {
         </CardContent>
       </Card>
 
+      <PoweredDescent6DofCard />
+
       <MekfEllipseCard />
 
       <Card>
@@ -321,3 +515,4 @@ export function LandingSepPanel() {
     </div>
   );
 }
+

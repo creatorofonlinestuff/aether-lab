@@ -1,0 +1,124 @@
+/**
+ * Temporary fixture generator (run with vitest, then deleted):
+ * emits shared/descent6dof-vectors.json from the TypeScript kernels.
+ */
+import { it } from 'vitest';
+import { writeFileSync } from 'node:fs';
+import {
+  dualQuatFromPose,
+  dualQuatMultiply,
+  dualQuatPoseError,
+  dualQuatToPose,
+  dualQuatTransformPoint,
+  hazardClearanceM,
+  minHazardClearanceM,
+  projectHazards,
+  quatFromRotationVector,
+  quatFromVertical,
+  rigidBodyDerivative,
+  rk4Step,
+  sloshStep,
+  type DescentPlantParams,
+} from '../src/sim/poweredDescent6dof';
+
+const sloshModel = { frequencyRadS: 1.9, dampingRatio: 0.08, massFraction: 0.15, leverM: 1.4, activeDampingGain: 120 };
+const plant: DescentPlantParams = {
+  inertia: [2500, 2600, 1800],
+  gimbalLeverM: 0.15,
+  ispS: 311,
+  gravity: 1.625,
+  dryMassKg: 700,
+  torqueMaxNm: 800,
+  slosh: sloshModel,
+};
+
+const hazardField = [
+  { kind: 'cylinder' as const, centerXy: [3200, 1600] as [number, number], radiusM: 520, topM: 1250 },
+  { kind: 'cone' as const, centerXy: [1600, 800] as [number, number], baseRadiusM: 260, heightM: 1400, slope: 0.28 },
+];
+
+it('emits descent6dof vectors', () => {
+  const attitude = quatFromRotationVector([0, Math.PI / 4, 0]);
+  const secondAttitude = quatFromRotationVector([0, 0, Math.PI / 8]);
+  const pose = dualQuatFromPose(attitude, [10, -20, 30]);
+  const secondPose = dualQuatFromPose(secondAttitude, [1, 2, 3]);
+  const composed = dualQuatMultiply(pose, secondPose);
+  const error = dualQuatPoseError(pose, composed);
+  const poseRoundTrip = dualQuatToPose(pose);
+
+  const dualQuaternion = [
+    {
+      attitude,
+      translation: [10, -20, 30],
+      secondAttitude,
+      secondTranslation: [1, 2, 3],
+      point: [1, 2, 3],
+      expectedPose: { attitude: poseRoundTrip.attitude, position: poseRoundTrip.positionM },
+      expectedComposed: { real: composed.real, dual: composed.dual },
+      expectedPoint: dualQuatTransformPoint(pose, [1, 2, 3]),
+      expectedError: { position: error.positionM, angleRad: error.angleRad },
+    },
+  ];
+
+  const hazardProjection = [
+    { position: [3200, 1600, 600], hazards: hazardField, marginM: 15 },
+    { position: [1600, 800, 700], hazards: hazardField, marginM: 15 },
+    { position: [5000, 2600, 1800], hazards: hazardField, marginM: 15 },
+  ].map((entry) => {
+    const projected = projectHazards(entry.position as [number, number, number], entry.hazards, entry.marginM);
+    return {
+      ...entry,
+      expectedProjected: projected,
+      expectedClearance: minHazardClearanceM(projected, entry.hazards),
+      expectedCylinderClearance: hazardClearanceM(projected, entry.hazards[0]),
+    };
+  });
+
+  const slosh = [
+    { state: [0.4, -0.2, 0.1, 0.05], lateralAccel: [0.3, -0.1], h: 0.5, model: sloshModel },
+    { state: [0, 0, 0, 0], lateralAccel: [1, 0.5], h: 3, model: sloshModel },
+  ].map((entry) => ({
+    ...entry,
+    expected: sloshStep(entry.state as [number, number, number, number], entry.lateralAccel as [number, number], entry.h, entry.model),
+  }));
+
+  const derivativeState = [
+    1200, -400, 900,
+    -12, 8, -20,
+    ...quatFromVertical([0.3, -0.1, 1]),
+    0.01, -0.02, 0.005,
+    1400,
+    0.3, -0.1,
+    0.05, 0.02,
+  ];
+  const derivativeControl = [1.5, -0.5, 6, 6, 20, -10, 5];
+  const rigidBodyDerivativeCases = [
+    {
+      state: derivativeState,
+      control: derivativeControl,
+      plant,
+      expected: rigidBodyDerivative(derivativeState, derivativeControl, plant),
+    },
+  ];
+  const rk4StepCases = [
+    {
+      state: derivativeState,
+      control: derivativeControl,
+      dt: 0.5,
+      substeps: 1,
+      plant,
+      expected: rk4Step(derivativeState, derivativeControl, 0.5, plant, 1),
+    },
+  ];
+
+  const fixture = {
+    version: 1,
+    tolerance: 1e-9,
+    dualQuaternion,
+    hazardProjection,
+    slosh,
+    rigidBodyDerivative: rigidBodyDerivativeCases,
+    rk4Step: rk4StepCases,
+  };
+  writeFileSync('shared/descent6dof-vectors.json', `${JSON.stringify(fixture, null, 2)}\n`);
+});
