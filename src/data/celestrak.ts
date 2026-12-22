@@ -1,4 +1,4 @@
-import { parseTle, orbitToTle, type ParsedTle } from '../export/tle';
+import { parseTle, orbitToTle, validateTlePair, type ParsedTle } from '../export/tle';
 
 /**
  * CelesTrak GP (General Perturbations) TLE feed with a deterministic cached
@@ -68,7 +68,7 @@ export async function fetchCelestrakGroup(group: CelestrakGroup, timeoutMs = 600
     });
     if (!response.ok) throw new Error(`CelesTrak HTTP ${response.status}`);
     const text = await response.text();
-    const sats = parseTle(text);
+    const sats = parseTle(text).filter((sat) => validateTlePair(sat.line1, sat.line2).valid);
     if (sats.length === 0) throw new Error('CelesTrak returned no parsable TLEs');
     return { group, sats, source: 'live', fetchedAt: Date.now() };
   } catch (error) {

@@ -34,6 +34,7 @@
     "lucide-react": "^1.94.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "satellite.js": "^6.0.2",
     "tailwind-merge": "^3.7.3",
     "three": "^0.187.0",
     "topojson-client": "^3.1.0",

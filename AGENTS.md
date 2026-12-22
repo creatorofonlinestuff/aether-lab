@@ -166,10 +166,18 @@ Vercel CLI auth is separate from app runtime; no secrets are baked in.
   hoverslam seed plus terminal shooting instead of the vacuum convex SCvx.
   Tests: `src/sim/__tests__/descentPlanets.test.ts` and
   `tests/descentMultiPlanetMonteCarlo.test.ts` (150 runs, >= 98 %).
-- Conjunction workbench: `src/sim/conjunction.ts` (Kepler + J2 screening,
-  golden-section TCA, 2D-Gaussian Pc, impulsive avoidance burn) with the
-  `CONJUNCTION` tab in `ConstellationDesigner`. Test:
-  `src/sim/__tests__/conjunction.test.ts`.
+- Conjunction workbench: `src/sim/conjunction.ts` (SGP4/SDP4 via
+  `satellite.js` for TLE/OMM objects, Kepler + J2 fallback, golden-section TCA,
+  B-plane anisotropic-covariance Pc, multi-rev Lambert rendezvous and
+  minimum-Δv CAM) with the `CONJUNCTION` tab in `ConstellationDesigner`. Tests:
+  `src/sim/__tests__/conjunction.test.ts` and
+  `src/sim/__tests__/sgp4Vallado.test.ts` (python-sgp4 reference vectors).
+- CCSDS telemetry: `src/export/ccsds.ts` (OEM v2.0 + CDM KVN export, strict
+  parser, round-trip validator). Test: `src/export/__tests__/ccsds.test.ts`.
+- Harsh dispersion: `tests/descentMultiPlanetMonteCarlo250.test.ts` (250 runs
+  with 3σ state, ±15 % mass, ±20 % density and 25 m/s crosswind). Current pass
+  rate ~86.8 %; the 99.2 % flight-readiness target is not met and is documented
+  in the README rather than hidden.
 - Edge API solver: `api/descent/solve.ts` (`POST /api/descent/solve`, Node
   serverless, strict bounded inputs) powers the `EDGE API` engine chip. Test:
   `api/descent/__tests__/solve.test.ts`. UI documentation lives in

@@ -12,7 +12,9 @@ import { simulateCascade } from '../sim/kessler';
 import { elementsAtTime, stateFromElements } from '../sim/orbit';
 import type { MissionSat } from '../sim/constellations';
 import { CELESTRAK_GROUPS, fetchCelestrakGroup, type CelestrakGroup, type TleFeedResult } from '../data/celestrak';
-import { applyAvoidanceBurn, pairTca, screenConjunctions, type ConjunctionEvent, type ConjunctionObject } from '../sim/conjunction';
+import { applyAvoidanceBurn, makeKeplerPropagator, makeSgp4Propagator, optimizeCam, pairTca, planRendezvous, screenConjunctions, type CamOption, type ConjunctionEvent, type ConjunctionObject, type RendezvousOption } from '../sim/conjunction';
+import { exportCdmKvn, exportOemKvn, formatOemEpoch, type OemMessage } from '../export/ccsds';
+import { downloadText } from '../ui/download';
 import type { MissionWorld, Snapshot } from '../sim/world';
 import { Badge } from './ui/badge';
 import { SliderField } from './ui/slider-field';
@@ -39,6 +41,52 @@ const DEFAULT_SPEC: WalkerSpec = {
 const AMBER = '#f5b453';
 const RED = '#ff6b6b';
 
+/** B-plane encounter diagram: miss vector, combined 1σ/3σ ellipse and HBR disk. */
+function BPlanePlot({ event }: { event: ConjunctionEvent }) {
+  const { bPlane } = event;
+  const size = 220;
+  const center = size / 2;
+  const extent = Math.max(
+    bPlane.majorSigmaKm * 3,
+    bPlane.minorSigmaKm * 3,
+    bPlane.hardBodyKm * 2,
+    Math.hypot(bPlane.xiKm, bPlane.zetaKm) * 1.15,
+    1e-3,
+  );
+  const scale = (size * 0.42) / extent;
+  const missX = center + bPlane.xiKm * scale;
+  const missY = center - bPlane.zetaKm * scale;
+  const rotation = (-bPlane.angleRad * 180) / Math.PI;
+  return (
+    <div className="cislunar-plot">
+      <svg className="descent-plot" viewBox={`0 0 ${size} ${size}`} role="img" aria-label="B-plane encounter diagram with miss vector, covariance ellipse and hard-body radius">
+        {[0.25, 0.5, 0.75].map((fraction) => (
+          <g key={fraction}>
+            <line x1={size * fraction} x2={size * fraction} y1={8} y2={size - 8} className="viz-grid" />
+            <line x1={8} x2={size - 8} y1={size * fraction} y2={size * fraction} className="viz-grid" />
+          </g>
+        ))}
+        <line x1={8} x2={size - 8} y1={center} y2={center} className="viz-axis" />
+        <line x1={center} x2={center} y1={8} y2={size - 8} className="viz-axis" />
+        <circle cx={center} cy={center} r={Math.max(1.5, bPlane.hardBodyKm * scale)} fill="rgba(255,107,107,0.35)" stroke={RED} strokeWidth={1} />
+        <ellipse cx={center} cy={center} rx={Math.max(1, bPlane.majorSigmaKm * 3 * scale)} ry={Math.max(0.7, bPlane.minorSigmaKm * 3 * scale)} transform={`rotate(${rotation.toFixed(2)} ${center} ${center})`} fill="rgba(98,217,239,0.06)" stroke="#62d9ef" strokeWidth={0.9} strokeDasharray="3 2" />
+        <ellipse cx={center} cy={center} rx={Math.max(0.7, bPlane.majorSigmaKm * scale)} ry={Math.max(0.4, bPlane.minorSigmaKm * scale)} transform={`rotate(${rotation.toFixed(2)} ${center} ${center})`} fill="rgba(98,217,239,0.14)" stroke="#62d9ef" strokeWidth={1.1} />
+        <line x1={center} y1={center} x2={missX} y2={missY} stroke={AMBER} strokeWidth={1.2} />
+        <circle cx={missX} cy={missY} r={2.6} fill={AMBER} />
+        <text x={missX + 5} y={missY - 4} className="cislunar-label" fontSize={6}>MISS</text>
+        <text x={size - 34} y={center - 4} className="cislunar-label" fontSize={6}>ξ</text>
+        <text x={center + 4} y={14} className="cislunar-label" fontSize={6}>ζ</text>
+      </svg>
+      <div className="cislunar-legend">
+        <span><i style={{ background: '#62d9ef' }} /> 1σ / 3σ</span>
+        <span><i style={{ background: RED }} /> HBR</span>
+        <span><i style={{ background: AMBER }} /> MISS</span>
+        <span>Pc {bPlane.probability.toExponential(2)}</span>
+      </div>
+    </div>
+  );
+}
+
 export function ConstellationDesigner({ world, snapshot }: ConstellationDesignerProps) {
   const [spec, setSpec] = useState<WalkerSpec>(DEFAULT_SPEC);
   const [minElevation, setMinElevation] = useState(10);
@@ -54,6 +102,8 @@ export function ConstellationDesigner({ world, snapshot }: ConstellationDesigner
   const [burnDeltaVMps, setBurnDeltaVMps] = useState(2);
   const [burnDirection, setBurnDirection] = useState<'in-track' | 'radial' | 'cross-track'>('in-track');
   const [burnResult, setBurnResult] = useState<{ beforeKm: number; afterKm: number; propellantKg: number } | null>(null);
+  const [camOptions, setCamOptions] = useState<CamOption[] | null>(null);
+  const [rendezvousOptions, setRendezvousOptions] = useState<RendezvousOption[] | null>(null);
 
   const sats = useMemo(() => buildWalkerConstellation(spec), [spec]);
   const cone = useMemo(() => coverageCone(spec.altitudeKm, minElevation), [spec.altitudeKm, minElevation]);
@@ -108,7 +158,7 @@ export function ConstellationDesigner({ world, snapshot }: ConstellationDesigner
     if (!selectedEvent) return;
     const primary = conjunctionObjects.find((object) => object.id === selectedEvent.primaryId);
     const secondary = conjunctionObjects.find((object) => object.id === selectedEvent.secondaryId);
-    if (!primary || !secondary) return;
+    if (!primary?.orbit || !secondary?.orbit) return;
     const burn = applyAvoidanceBurn(
       primary.orbit,
       selectedEvent.tcaS,
@@ -119,6 +169,84 @@ export function ConstellationDesigner({ world, snapshot }: ConstellationDesigner
     );
     const after = pairTca(burn.orbit, secondary.orbit, Math.max(0, selectedEvent.tcaS - 900), selectedEvent.tcaS + 900);
     setBurnResult({ beforeKm: selectedEvent.missKm, afterKm: after.missKm, propellantKg: burn.propellantKg });
+  };
+
+  const planOptimalCam = () => {
+    if (!selectedEvent) return;
+    const primary = conjunctionObjects.find((object) => object.id === selectedEvent.primaryId);
+    const secondary = conjunctionObjects.find((object) => object.id === selectedEvent.secondaryId);
+    if (!primary?.orbit || !secondary?.orbit) return;
+    setCamOptions(
+      optimizeCam(primary.orbit, secondary.orbit, selectedEvent.tcaS, {
+        targetMissKm: 5,
+        massKg: primary.massKg ?? 1200,
+        ispS: primary.ispS ?? 300,
+      }),
+    );
+  };
+
+  const planRendezvousOptions = () => {
+    if (!selectedEvent) return;
+    const primary = conjunctionObjects.find((object) => object.id === selectedEvent.primaryId);
+    const secondary = conjunctionObjects.find((object) => object.id === selectedEvent.secondaryId);
+    if (!primary?.orbit || !secondary?.orbit) return;
+    setRendezvousOptions(planRendezvous(primary.orbit, secondary.orbit, 0, 3600));
+  };
+
+  const exportSelectedOem = () => {
+    if (!selectedEvent) return;
+    const primary = conjunctionObjects.find((object) => object.id === selectedEvent.primaryId);
+    if (!primary) return;
+    const propagator = primary.line1 && primary.line2
+      ? makeSgp4Propagator(primary.line1, primary.line2)
+      : primary.orbit
+        ? makeKeplerPropagator(primary.orbit)
+        : null;
+    if (!propagator) return;
+    const epochMs = Date.UTC(2026, 11, 23, 0, 0, 0);
+    const states = Array.from({ length: 91 }, (_, index) => {
+      const timeS = index * 60;
+      const state = propagator(timeS);
+      return {
+        epoch: formatOemEpoch(new Date(epochMs + timeS * 1000)),
+        positionKm: state.r,
+        velocityKmS: state.v,
+      };
+    });
+    const message: OemMessage = {
+      version: '2.0',
+      creationDate: formatOemEpoch(new Date()),
+      originator: 'AETHERLAB',
+      metadata: {
+        objectName: primary.name,
+        objectId: primary.id,
+        centerName: 'EARTH',
+        refFrame: 'EME2000',
+        timeSystem: 'UTC',
+        startTime: states[0].epoch,
+        stopTime: states[states.length - 1].epoch,
+      },
+      states,
+    };
+    downloadText(`AETHERLAB-OEM-${primary.id.replace(/[^A-Za-z0-9]+/g, '-')}.oem`, exportOemKvn(message));
+  };
+
+  const exportSelectedCdm = () => {
+    if (!selectedEvent) return;
+    const epochMs = Date.UTC(2026, 11, 23, 0, 0, 0);
+    const cdm = exportCdmKvn({
+      creationDate: formatOemEpoch(new Date()),
+      originator: 'AETHERLAB',
+      messageId: `CDM-${selectedEvent.primaryId}-${selectedEvent.secondaryId}`,
+      tca: formatOemEpoch(new Date(epochMs + selectedEvent.tcaS * 1000)),
+      missDistanceM: selectedEvent.missKm * 1000,
+      relativeSpeedMS: selectedEvent.relativeVelocityKmS * 1000,
+      collisionProbability: selectedEvent.probability,
+      hardBodyRadiusM: selectedEvent.hardBodyKm * 1000,
+      primary: { designator: selectedEvent.primaryId, name: selectedEvent.primaryName },
+      secondary: { designator: selectedEvent.secondaryId, name: selectedEvent.secondaryName },
+    });
+    downloadText(`AETHERLAB-CDM-${selectedEvent.primaryId}-${selectedEvent.secondaryId}.cdm`, cdm);
   };
 
   const patch = (next: Partial<WalkerSpec>) =>
@@ -437,6 +565,24 @@ export function ConstellationDesigner({ world, snapshot }: ConstellationDesigner
                 <div className="stat-cell"><span className="stat-value">{burnResult.afterKm.toFixed(3)}</span><span className="stat-label">AFTER KM</span></div>
                 <div className="stat-cell"><span className="stat-value">{burnResult.propellantKg.toFixed(2)}</span><span className="stat-label">PROP KG</span></div>
                 <div className="stat-cell"><span className="stat-value">{burnDeltaVMps.toFixed(1)}</span><span className="stat-label">Δv M/S</span></div>
+              </div>
+            )}
+            <BPlanePlot event={selectedEvent} />
+            <div className="console-actions">
+              <button className="ghost-btn" onClick={planOptimalCam}>OPTIMAL CAM</button>
+              <button className="ghost-btn" onClick={planRendezvousOptions}>LAMBERT RENDEZVOUS</button>
+              <button className="ghost-btn" onClick={exportSelectedOem}>EXPORT OEM</button>
+              <button className="ghost-btn" onClick={exportSelectedCdm}>EXPORT CDM</button>
+            </div>
+            {camOptions && camOptions.length > 0 && (
+              <div className="hint-note">
+                MIN-Δv CAM · {camOptions.slice(0, 3).map((option) => `${option.direction.toUpperCase()} @ T${option.burnTimeS.toFixed(0)}s · Δv ${(option.deltaVKmS * 1000).toFixed(1)} m/s · miss ${option.missKm.toFixed(2)} km · ${option.propellantKg.toFixed(2)} kg`).join('  |  ')}
+              </div>
+            )}
+            {camOptions && camOptions.length === 0 && <div className="hint-note">NO CAM UNDER 50 M/S REACHES THE 5 KM TARGET</div>}
+            {rendezvousOptions && rendezvousOptions.length > 0 && (
+              <div className="hint-note">
+                LAMBERT RENDEZVOUS · {rendezvousOptions.slice(0, 3).map((option) => `N${option.revolutions}${option.branch[0].toUpperCase()} · Δv ${(option.totalDeltaVKmS * 1000).toFixed(0)} m/s · ${(option.transferTimeS / 60).toFixed(0)} min`).join('  |  ')}
               </div>
             )}
             <div className="hint-note">

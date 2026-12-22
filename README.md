@@ -204,7 +204,55 @@ empty rather than misrepresented as complete. UI updates are documented in
 | All planetary sites (8) | pinpoint gate passed: Moon 0.00 cm, Mars 0.40/0.49 cm, Earth 2.65/1.59 cm |
 | 150-run multi-planet Monte Carlo | **100 % success**, 0 failures, max miss 0.134 m |
 | 100-run lunar Monte Carlo | **100 % success**, 0 failures |
-| Edge endpoint (`api/descent/__tests__`) | 200 on POST, 405 on GET, clamps out-of-range input |
+| Edge endpoint (`tests/edgeDescentApi.test.ts`) | 200 on POST, 405 on GET, clamps out-of-range input |
+
+## Level 8 · SGP4, B-Plane Pc, Multi-Burn CAM & CCSDS Telemetry
+
+- **SGP4/SDP4 conjunction propagation** - TLE and OMM objects are propagated with
+  Vallado SGP4/SDP4 (`satellite.js`), including near-Earth `B*` drag decay and
+  deep-space lunar-solar/resonance terms. Element-only objects keep the
+  Kepler + J2 fallback. TLE ingestion validates line length, checksums, catalog
+  match, epoch plausibility and mean motion; OMM JSON is accepted through the
+  same kernel.
+- **B-plane encounter geometry** - the miss vector and combined anisotropic
+  covariance are projected onto the `ξ/ζ` plane perpendicular to the relative
+  velocity. The collision probability is integrated over the hard-body disk and
+  plotted as a B-plane diagram (miss vector, 1σ/3σ ellipse, HBR circle).
+- **Multi-burn targeting** - multi-revolution Lambert rendezvous options
+  (`N = 0..3`, short/long-way branches) ranked by total Δv, plus a minimum-Δv
+  CAM scan over RTN directions and 0.5-3 orbit lead times.
+- **CCSDS telemetry** - OEM v2.0 KVN export (metadata, covariance block) and
+  CDM export from the conjunction workbench, with a strict parser and round-trip
+  validator.
+
+### SGP4 and Pc evidence
+
+| Check | Result |
+| --- | --- |
+| SGP4 parity vs python-sgp4 (Vallado lineage) | max residual **4.6e-13 km** (ISS), **7.3e-12 km** (GPS SDP4), **7.3e-12 km** (Molniya) |
+| B-plane Pc vs 300k-sample Monte Carlo | inside the 3σ binomial band |
+| OEM round trip | position and velocity error below 1e-9 km |
+| 250-run harsh dispersion (3σ state, ±15 % mass, ±20 % density, 25 m/s crosswind) | **86.8 %** gate pass - the 99.2 % flight-readiness target is **not met** |
+
+The 250-run shortfall is real and concentrated in Mars/Earth atmospheric cases where
+the terminal shooting saturates under combined 3σ state and environment dispersions.
+It is tracked as the current envelope rather than hidden behind a looser gate.
+
+Cross-language SGP4 parity currently covers TypeScript against the Python
+`sgp4` reference. Rust and Go still carry their existing orbital kernels and do
+not yet implement SGP4/SDP4.
+
+### Level 8 production audit (Playwright MCP)
+
+- **1440×900, live**: SGP4 conjunction screening on the live CelesTrak feed
+  (ISS/Progress/CSS pairs), B-plane encounter diagram, multi-revolution Lambert
+  rendezvous (`N0R · 47 m/s · 60 min`), and a real `EXPORT OEM` download
+  captured from the page (`CCSDS_OEM_VERS = 2.0`, EME2000, UTC).
+- **390×844, live**: Earth VTVL landing sheet with the `0.15 m / 0.5 m/s` gate;
+  `sheetScrollWidth = 389` against `clientWidth = 389` (zero horizontal
+  overflow) and **zero console/WebGL errors**.
+- The 3D covariance-ellipsoid / RTN-triad / trajectory-ghosting viewport
+  upgrades were not completed in this sprint.
 
 ## Polyglot architecture
 

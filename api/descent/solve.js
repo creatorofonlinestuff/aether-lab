@@ -1757,8 +1757,8 @@ function terminalShootingPolish(reference, config, toleranceM, initialU, velocit
 		0,
 		0
 	];
-	const polishNodes = Math.min(nodes, Math.max(1, config.terminalPolishNodes ?? (config.environment?.atmosphere ? 8 : 3)));
-	const maxIterations = config.terminalPolishIterations ?? (config.environment?.atmosphere ? 24 : 4);
+	const polishNodes = Math.min(nodes, Math.max(1, config.terminalPolishNodes ?? (config.environment?.atmosphere ? nodes : 5)));
+	const maxIterations = config.terminalPolishIterations ?? (config.environment?.atmosphere ? 40 : 8);
 	const base = initialU ? initialU.slice() : referenceControlsInertial(reference);
 	const last = S * nodes;
 	const cosTilt = Math.cos(config.limits.tiltMaxDeg * Math.PI / 180);
@@ -2984,10 +2984,6 @@ const DESCENT_BODIES = [
 const findBody = (id) => DESCENT_BODIES.find((body) => body.id === id) ?? DESCENT_BODIES[0];
 // src/api/descentSolve.ts
 const isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
-const bounded = (value, lo, hi, fallback) => {
-	if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
-	return Math.min(hi, Math.max(lo, value));
-};
 function handler(request, response) {
 	response.setHeader("Cache-Control", "no-store");
 	if (request.method !== "POST") {
@@ -2995,27 +2991,72 @@ function handler(request, response) {
 		return;
 	}
 	const body = isRecord(request.body) ? request.body : {};
+	const diagnostics = [];
 	const bodyId = typeof body.body === "string" ? body.body : "moon";
+	if (body.body !== void 0 && typeof body.body !== "string") diagnostics.push({
+		code: "DESCENT-BODY-TYPE",
+		field: "body",
+		message: "body must be a string"
+	});
 	const bodyDefinition = findBody(bodyId);
+	if (body.body !== void 0 && bodyDefinition.id !== bodyId) diagnostics.push({
+		code: "DESCENT-BODY-UNKNOWN",
+		field: "body",
+		message: `unknown body "${bodyId}"`
+	});
 	const requestedSite = typeof body.site === "string" ? body.site : bodyDefinition.sites[0].id;
-	const site = bodyDefinition.sites.find((entry) => entry.id === requestedSite) ?? bodyDefinition.sites[0];
-	const base = site.config;
+	const site = bodyDefinition.sites.find((entry) => entry.id === requestedSite);
+	if (body.site !== void 0 && !site) diagnostics.push({
+		code: "DESCENT-SITE-UNKNOWN",
+		field: "site",
+		message: `unknown site "${requestedSite}" for ${bodyDefinition.id}`
+	});
+	const activeSite = site ?? bodyDefinition.sites[0];
+	const bounded = (field, lo, hi, fallback, code) => {
+		const value = body[field];
+		if (value === void 0) return fallback;
+		if (typeof value !== "number" || !Number.isFinite(value)) {
+			diagnostics.push({
+				code: `DESCENT-${code}-TYPE`,
+				field,
+				message: `${field} must be a finite number`
+			});
+			return fallback;
+		}
+		if (value < lo || value > hi) {
+			diagnostics.push({
+				code: `DESCENT-${code}-RANGE`,
+				field,
+				message: `${field} must be in [${lo}, ${hi}]`
+			});
+			return fallback;
+		}
+		return value;
+	};
+	const base = activeSite.config;
 	const config = {
 		...base,
-		nodes: Math.round(bounded(body.nodes, 4, 20, base.nodes ?? 10)),
-		horizonS: bounded(body.horizonS, 30, 600, base.horizonS ?? 240),
-		scpIterations: Math.round(bounded(body.scpIterations, 1, 20, base.scpIterations ?? 10)),
-		admmIterations: Math.round(bounded(body.admmIterations, 50, 1200, base.admmIterations ?? 400)),
-		terminalToleranceM: bounded(body.terminalToleranceM, .001, 10, base.terminalToleranceM ?? .05),
+		nodes: Math.round(bounded("nodes", 4, 20, base.nodes ?? 10, "NODES")),
+		horizonS: bounded("horizonS", 30, 600, base.horizonS ?? 240, "HORIZON"),
+		scpIterations: Math.round(bounded("scpIterations", 1, 20, base.scpIterations ?? 10, "SCP-ITERATIONS")),
+		admmIterations: Math.round(bounded("admmIterations", 50, 1200, base.admmIterations ?? 400, "ADMM-ITERATIONS")),
+		terminalToleranceM: bounded("terminalToleranceM", .001, 10, base.terminalToleranceM ?? .05, "TERMINAL-TOLERANCE"),
 		engine: "api"
 	};
+	if (diagnostics.length > 0) {
+		response.status(400).json({
+			error: "invalid descent request",
+			diagnostics
+		});
+		return;
+	}
 	try {
 		const solution = solvePoweredDescent6Dof(config);
 		const terminalNode = solution.nodes[solution.nodes.length - 1];
 		response.status(200).json({
 			engine: "edge-api",
 			body: bodyDefinition.id,
-			site: site.id,
+			site: activeSite.id,
 			solveTimeMs: solution.solveTimeMs,
 			scpIterations: solution.scpIterations,
 			terminalPolishSteps: solution.terminalPolishSteps,

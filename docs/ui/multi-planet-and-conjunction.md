@@ -23,12 +23,20 @@ file remains at <https://www.figma.com/design/VIp4pz1lHICaAaO04UiZ8Z>.
 
 ## Constellation Designer · Conjunction tab
 
-- **Screening** - two-stage Kepler + J2 propagation over 90 minutes with a
-  golden-section TCA refinement. The table lists pair, TCA, miss distance,
-  relative velocity and 2D-Gaussian collision probability.
+- **Screening** - SGP4/SDP4 propagation of TLE/OMM objects (Kepler + J2
+  fallback) over 90 minutes with a golden-section TCA refinement. The table
+  lists pair, TCA, miss distance, relative velocity and B-plane collision
+  probability.
+- **B-plane diagram** - miss vector, combined 1σ/3σ covariance ellipse and the
+  hard-body-radius disk, with the integrated Pc.
 - **Avoidance Burn Planner** - select an event, choose Δv and an in-track,
   radial or cross-track impulse, then apply. The panel reports the before/after
   miss distance and the Tsiolkovsky propellant cost.
+- **Optimal CAM / Lambert rendezvous** - buttons run the minimum-Δv CAM scan
+  (RTN directions, 0.5-3 orbit lead times) and the multi-revolution Lambert
+  rendezvous ranking, listing the top three options.
+- **Telemetry export** - `EXPORT OEM` writes CCSDS OEM v2.0 for the primary
+  object over 90 minutes; `EXPORT CDM` writes the selected conjunction.
 - **Data source** - uses the live CelesTrak TLE snapshot when loaded, otherwise
   the current Walker-Delta shell.
 
@@ -45,5 +53,6 @@ file remains at <https://www.figma.com/design/VIp4pz1lHICaAaO04UiZ8Z>.
 ## Verification
 
 Playwright MCP screenshots are written under `.playwright-mcp/` (gitignored):
-`multi-planet-1440.png`, `conjunction-1440.png`, `edge-api-1440.png` and
-`multi-planet-mobile-390.png`.
+`conjunction-sgp4-bplane-1440.png`, `mobile-earth-vtvl-390.png`,
+`mars-edl-1440.png`, `earth-vtvl-1440.png`, `edge-api-1440.png` and
+`live-landing-1440.png`.

@@ -1469,8 +1469,8 @@ function terminalShootingPolish(
 ): { trajectory: Descent6DofTrajectory; iterations: number } {
   const nodes = reference.nodes;
   const pad: Vec3 = config.landingPadM ?? [0, 0, 0];
-  const polishNodes = Math.min(nodes, Math.max(1, config.terminalPolishNodes ?? (config.environment?.atmosphere ? 8 : 3)));
-  const maxIterations = config.terminalPolishIterations ?? (config.environment?.atmosphere ? 24 : 4);
+  const polishNodes = Math.min(nodes, Math.max(1, config.terminalPolishNodes ?? (config.environment?.atmosphere ? nodes : 5)));
+  const maxIterations = config.terminalPolishIterations ?? (config.environment?.atmosphere ? 40 : 8);
   const base = initialU ? initialU.slice() : referenceControlsInertial(reference);
   const last = S * nodes;
   const cosTilt = Math.cos((config.limits.tiltMaxDeg * Math.PI) / 180);

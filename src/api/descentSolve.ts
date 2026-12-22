@@ -27,11 +27,6 @@ interface ApiResponse {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-const bounded = (value: unknown, lo: number, hi: number, fallback: number): number => {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
-  return Math.min(hi, Math.max(lo, value));
-};
-
 export default function handler(request: ApiRequest, response: ApiResponse): void {
   response.setHeader('Cache-Control', 'no-store');
   if (request.method !== 'POST') {
@@ -39,27 +34,55 @@ export default function handler(request: ApiRequest, response: ApiResponse): voi
     return;
   }
   const body = isRecord(request.body) ? request.body : {};
+  const diagnostics: Array<{ code: string; field: string; message: string }> = [];
   const bodyId = typeof body.body === 'string' ? body.body : 'moon';
+  if (body.body !== undefined && typeof body.body !== 'string') {
+    diagnostics.push({ code: 'DESCENT-BODY-TYPE', field: 'body', message: 'body must be a string' });
+  }
   const bodyDefinition = findBody(bodyId);
+  if (body.body !== undefined && bodyDefinition.id !== bodyId) {
+    diagnostics.push({ code: 'DESCENT-BODY-UNKNOWN', field: 'body', message: `unknown body "${bodyId}"` });
+  }
   const requestedSite = typeof body.site === 'string' ? body.site : bodyDefinition.sites[0].id;
-  const site = bodyDefinition.sites.find((entry) => entry.id === requestedSite) ?? bodyDefinition.sites[0];
-  const base = site.config;
+  const site = bodyDefinition.sites.find((entry) => entry.id === requestedSite);
+  if (body.site !== undefined && !site) {
+    diagnostics.push({ code: 'DESCENT-SITE-UNKNOWN', field: 'site', message: `unknown site "${requestedSite}" for ${bodyDefinition.id}` });
+  }
+  const activeSite = site ?? bodyDefinition.sites[0];
+  const bounded = (field: string, lo: number, hi: number, fallback: number, code: string): number => {
+    const value = body[field];
+    if (value === undefined) return fallback;
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      diagnostics.push({ code: `DESCENT-${code}-TYPE`, field, message: `${field} must be a finite number` });
+      return fallback;
+    }
+    if (value < lo || value > hi) {
+      diagnostics.push({ code: `DESCENT-${code}-RANGE`, field, message: `${field} must be in [${lo}, ${hi}]` });
+      return fallback;
+    }
+    return value;
+  };
+  const base = activeSite.config;
   const config: Descent6DofConfig = {
     ...base,
-    nodes: Math.round(bounded(body.nodes, 4, 20, base.nodes ?? 10)),
-    horizonS: bounded(body.horizonS, 30, 600, base.horizonS ?? 240),
-    scpIterations: Math.round(bounded(body.scpIterations, 1, 20, base.scpIterations ?? 10)),
-    admmIterations: Math.round(bounded(body.admmIterations, 50, 1200, base.admmIterations ?? 400)),
-    terminalToleranceM: bounded(body.terminalToleranceM, 0.001, 10, base.terminalToleranceM ?? 0.05),
+    nodes: Math.round(bounded('nodes', 4, 20, base.nodes ?? 10, 'NODES')),
+    horizonS: bounded('horizonS', 30, 600, base.horizonS ?? 240, 'HORIZON'),
+    scpIterations: Math.round(bounded('scpIterations', 1, 20, base.scpIterations ?? 10, 'SCP-ITERATIONS')),
+    admmIterations: Math.round(bounded('admmIterations', 50, 1200, base.admmIterations ?? 400, 'ADMM-ITERATIONS')),
+    terminalToleranceM: bounded('terminalToleranceM', 0.001, 10, base.terminalToleranceM ?? 0.05, 'TERMINAL-TOLERANCE'),
     engine: 'api',
   };
+  if (diagnostics.length > 0) {
+    response.status(400).json({ error: 'invalid descent request', diagnostics });
+    return;
+  }
   try {
     const solution = solvePoweredDescent6Dof(config);
     const terminalNode = solution.nodes[solution.nodes.length - 1];
     response.status(200).json({
       engine: 'edge-api',
       body: bodyDefinition.id,
-      site: site.id,
+      site: activeSite.id,
       solveTimeMs: solution.solveTimeMs,
       scpIterations: solution.scpIterations,
       terminalPolishSteps: solution.terminalPolishSteps,

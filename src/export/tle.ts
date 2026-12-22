@@ -11,6 +11,36 @@ export function tleChecksum(line: string): number {
   return sum % 10;
 }
 
+export interface TleValidation {
+  valid: boolean;
+  errors: string[];
+  epochYear: number;
+  epochDay: number;
+}
+
+/**
+ * Strict TLE pair validation: line length, prefixes, per-line checksums,
+ * matching catalog numbers, epoch plausibility and a positive mean motion.
+ */
+export function validateTlePair(line1: string, line2: string): TleValidation {
+  const errors: string[] = [];
+  if (line1.length < 69 || line2.length < 69) errors.push('TLE-LINE-LENGTH');
+  if (!line1.startsWith('1 ') || !line2.startsWith('2 ')) errors.push('TLE-LINE-PREFIX');
+  const checksum1 = Number(line1[68]);
+  const checksum2 = Number(line2[68]);
+  if (!Number.isFinite(checksum1) || tleChecksum(line1.slice(0, 68)) !== checksum1) errors.push('TLE-CHECKSUM-L1');
+  if (!Number.isFinite(checksum2) || tleChecksum(line2.slice(0, 68)) !== checksum2) errors.push('TLE-CHECKSUM-L2');
+  if (line1.slice(2, 7) !== line2.slice(2, 7)) errors.push('TLE-CATALOG-MISMATCH');
+  const epochYearRaw = Number.parseInt(line1.slice(18, 20), 10);
+  const epochDay = Number.parseFloat(line1.slice(20, 32));
+  const epochYear = Number.isFinite(epochYearRaw) ? (epochYearRaw >= 57 ? 1900 + epochYearRaw : 2000 + epochYearRaw) : Number.NaN;
+  if (!Number.isFinite(epochYear) || epochYear < 1957) errors.push('TLE-EPOCH-YEAR');
+  if (!Number.isFinite(epochDay) || epochDay < 1 || epochDay >= 367) errors.push('TLE-EPOCH-DAY');
+  const meanMotion = Number.parseFloat(line2.slice(52, 63));
+  if (!Number.isFinite(meanMotion) || meanMotion <= 0) errors.push('TLE-MEAN-MOTION');
+  return { valid: errors.length === 0, errors, epochYear, epochDay };
+}
+
 const pad = (value: number, width: number, decimals = 0): string =>
   value.toFixed(decimals).padStart(width, '0');
 
@@ -74,6 +104,9 @@ export interface ParsedTle {
   name: string;
   noradId: number;
   orbit: Orbit;
+  /** Raw TLE lines, kept for SGP4/SDP4 propagation. */
+  line1: string;
+  line2: string;
 }
 
 /** Parse one or more NORAD two-line element sets back into osculating orbits. */
@@ -120,6 +153,8 @@ export function parseTle(text: string): ParsedTle[] {
           name,
           noradId: Number.isFinite(noradId) ? noradId : 90000,
           orbit: { a, e: Math.min(eccentricity, 0.999), i: inclination, raan, argp, M: meanAnomaly, epoch },
+          line1,
+          line2,
         });
       }
     }
