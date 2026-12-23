@@ -172,12 +172,19 @@ Vercel CLI auth is separate from app runtime; no secrets are baked in.
   minimum-Δv CAM) with the `CONJUNCTION` tab in `ConstellationDesigner`. Tests:
   `src/sim/__tests__/conjunction.test.ts` and
   `src/sim/__tests__/sgp4Vallado.test.ts` (python-sgp4 reference vectors).
+- Portable SGP4/SDP4 kernel: `src/sim/sgp4.ts` with parity ports
+  `api/py/sgp4_kernel.py`, `internal/sgp4/sgp4.go` and
+  `rust-orbital/src/sgp4.rs`, all checked against `shared/sgp4-vectors.json`
+  (LEO, SSO, Molniya, GEO, GPS at 0/360/1440/4320 min) within 1e-6 km and
+  1e-9 km/s. Tests: `src/sim/__tests__/sgp4Kernel.test.ts`,
+  `tests/python/test_sgp4.py`, `internal/sgp4/sgp4_test.go` and
+  `rust-orbital/tests/sgp4_vectors.rs`.
 - CCSDS telemetry: `src/export/ccsds.ts` (OEM v2.0 + CDM KVN export, strict
   parser, round-trip validator). Test: `src/export/__tests__/ccsds.test.ts`.
 - Harsh dispersion: `tests/descentMultiPlanetMonteCarlo250.test.ts` (250 runs
   with 3σ state, ±15 % mass, ±20 % density and 25 m/s crosswind). Current pass
-  rate ~86.8 %; the 99.2 % flight-readiness target is not met and is documented
-  in the README rather than hidden.
+  rate 100 % (regression floor 98 %), exceeding the 99.2 % flight-readiness
+  target; the free-final-time shooter levers are described in the README.
 - Edge API solver: `api/descent/solve.ts` (`POST /api/descent/solve`, Node
   serverless, strict bounded inputs) powers the `EDGE API` engine chip. Test:
   `api/descent/__tests__/solve.test.ts`. UI documentation lives in

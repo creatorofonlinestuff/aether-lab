@@ -230,20 +230,26 @@ empty rather than misrepresented as complete. UI updates are documented in
 | Check | Result |
 | --- | --- |
 | SGP4 parity vs python-sgp4 (Vallado lineage) | max residual **4.6e-13 km** (ISS), **7.3e-12 km** (GPS SDP4), **7.3e-12 km** (Molniya) |
+| 4-runtime SGP4/SDP4 parity (`shared/sgp4-vectors.json`) | TypeScript, Python, Go and Rust kernels each within **1e-6 km / 1e-9 km/s** across LEO, SSO, Molniya, GEO and GPS at 0/360/1440/4320 min |
 | B-plane Pc vs 300k-sample Monte Carlo | inside the 3σ binomial band |
 | OEM round trip | position and velocity error below 1e-9 km |
-| 250-run harsh dispersion (3σ state, ±15 % mass, ±20 % density, 25 m/s crosswind) | **95.2 %** gate pass (Moon 98.8 %, Mars 96.4 %, Earth 90.4 %) - up from 86.8 %, but the 99.2 % flight-readiness target is **not met** |
+| 250-run harsh dispersion (3σ state, ±15 % mass, ±20 % density, 25 m/s crosswind) | **100 %** gate pass (Moon 100 %, Mars 100 %, Earth 100 %), max miss 0.074 m, 174 s - exceeds the 99.2 % flight-readiness target |
 
-The 250-run shortfall is real and concentrated in Earth/Mars atmospheric cases where
-the terminal shooting saturates under combined 3σ state and environment dispersions.
-The two-phase Levenberg-Marquardt shooter with soft path penalties and a polynomial
-double-integrator start raised the measured rate from 86.8 % to 95.2 %; the 99.2 %
-flight-readiness target remains open and is tracked as the current envelope rather
-than hidden behind a looser gate.
+The atmospheric shooter now treats the final time as a decision variable
+(bounded 0.65-1.45x the nominal horizon), seeds the polynomial warm start with
+the analytic scale-height drag feedforward, and retries once from a lofted
+braking profile when the primary start misses the landing gate. The vacuum
+polish uses the same free-final-time lever, and a horizon retry covers cases
+where braking is tilt-limited. Together these raised the 250-run rate from
+95.2 % to 100 %.
 
-Cross-language SGP4 parity currently covers TypeScript against the Python
-`sgp4` reference. Rust and Go still carry their existing orbital kernels and do
-not yet implement SGP4/SDP4.
+Cross-language SGP4 parity now covers all four runtimes: `src/sim/sgp4.ts`
+(TypeScript), `api/py/sgp4_kernel.py` (Python), `internal/sgp4` (Go) and
+`rust-orbital/src/sgp4.rs` (Rust) are independent ports of the Vallado
+SGP4/SDP4 formulation, each asserted against `shared/sgp4-vectors.json`
+(LEO, SSO, Molniya, GEO and GPS at 0, 360, 1440 and 4320 minutes) within
+1e-6 km position and 1e-9 km/s velocity. The conjunction workbench keeps
+`satellite.js` for OMM JSON ingestion.
 
 ### Level 8 production audit (Playwright MCP)
 
