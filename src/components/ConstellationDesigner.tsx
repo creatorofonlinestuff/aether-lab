@@ -12,7 +12,7 @@ import { simulateCascade } from '../sim/kessler';
 import { elementsAtTime, stateFromElements } from '../sim/orbit';
 import type { MissionSat } from '../sim/constellations';
 import { CELESTRAK_GROUPS, fetchCelestrakGroup, type CelestrakGroup, type TleFeedResult } from '../data/celestrak';
-import { applyAvoidanceBurn, makeKeplerPropagator, makeSgp4Propagator, optimizeCam, pairTca, planRendezvous, screenConjunctions, type CamOption, type ConjunctionEvent, type ConjunctionObject, type RendezvousOption } from '../sim/conjunction';
+import { applyAvoidanceBurn, makeKeplerPropagator, makePropagator, makeSgp4Propagator, optimizeCam, pairTca, planRendezvous, screenConjunctions, type CamOption, type ConjunctionEvent, type ConjunctionObject, type RendezvousOption } from '../sim/conjunction';
 import { exportCdmKvn, exportOemKvn, formatOemEpoch, type OemMessage } from '../export/ccsds';
 import { downloadText } from '../ui/download';
 import type { MissionWorld, Snapshot } from '../sim/world';
@@ -24,6 +24,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs';
 import { SvgPlot } from './viz/SvgPlot';
 import { HowPopover } from './viz/HowPopover';
 import { Panel } from './Panel';
+import { Rtn3DView } from './Rtn3DView';
 
 interface ConstellationDesignerProps {
   world: MissionWorld;
@@ -568,6 +569,18 @@ export function ConstellationDesigner({ world, snapshot }: ConstellationDesigner
               </div>
             )}
             <BPlanePlot event={selectedEvent} />
+            <Rtn3DView
+              event={selectedEvent}
+              primary={(() => {
+                const object = conjunctionObjects.find((entry) => entry.id === selectedEvent.primaryId);
+                return object ? makePropagator(object) : null;
+              })()}
+              secondary={(() => {
+                const object = conjunctionObjects.find((entry) => entry.id === selectedEvent.secondaryId);
+                return object ? makePropagator(object) : null;
+              })()}
+              postBurnMissKm={burnResult?.afterKm}
+            />
             <div className="console-actions">
               <button className="ghost-btn" onClick={planOptimalCam}>OPTIMAL CAM</button>
               <button className="ghost-btn" onClick={planRendezvousOptions}>LAMBERT RENDEZVOUS</button>

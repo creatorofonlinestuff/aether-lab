@@ -294,6 +294,7 @@ function PoweredDescent6DofCard() {
   const [bodyId, setBodyId] = useState('moon');
   const [siteId, setSiteId] = useState('shackleton');
   const [hazardsEnabled, setHazardsEnabled] = useState(true);
+  const [dispersion, setDispersion] = useState(false);
   const [engine, setEngine] = useState<DescentSolverEngine>('typescript');
   const body = findBody(bodyId);
   const site = body.sites.find((entry) => entry.id === siteId) ?? body.sites[0];
@@ -325,13 +326,63 @@ function PoweredDescent6DofCard() {
   }, [engine, site, vacuum]);
   const effectiveEngine: DescentSolverEngine = wasmSeed ? 'rust-wasm' : 'typescript';
   const config = useMemo<Descent6DofConfig>(
-    () => ({
-      ...site.config,
-      hazards,
-      engine: effectiveEngine,
-      seedU: wasmSeed?.U,
-    }),
-    [site, hazards, effectiveEngine, wasmSeed],
+    () => {
+      const baseConfig: Descent6DofConfig = {
+        ...site.config,
+        hazards,
+        engine: effectiveEngine,
+        seedU: wasmSeed?.U,
+      };
+      if (!dispersion) return baseConfig;
+      // Deterministic 3-sigma replay matching the harsh Monte Carlo envelope:
+      // 450 m entry position, 45 m/s velocity, +/-15% mass, +/-20% density and
+      // a 25 m/s crosswind.
+      let state = 0x9e3779b9;
+      const random = (): number => {
+        state = (state * 1664525 + 1013904223) >>> 0;
+        return state / 0x100000000;
+      };
+      const uniform = (lo: number, hi: number): number => lo + (hi - lo) * random();
+      const initial = baseConfig.initialState;
+      const atmosphere = baseConfig.environment?.atmosphere;
+      const aero = baseConfig.environment?.aero;
+      return {
+        ...baseConfig,
+        initialState: {
+          ...initial,
+          positionM: [
+            initial.positionM[0] + uniform(-450, 450),
+            initial.positionM[1] + uniform(-450, 450),
+            initial.positionM[2] + uniform(-450, 450),
+          ],
+          velocityMS: [
+            initial.velocityMS[0] + uniform(-45, 45),
+            initial.velocityMS[1] + uniform(-45, 45),
+            initial.velocityMS[2] + uniform(-45, 45),
+          ],
+          massKg: initial.massKg * uniform(0.85, 1.15),
+        },
+        environment: baseConfig.environment
+          ? {
+            ...baseConfig.environment,
+            atmosphere: atmosphere
+              ? { ...atmosphere, densityKgM3: atmosphere.densityKgM3 * uniform(0.8, 1.2) }
+              : undefined,
+            aero: aero
+              ? {
+                ...aero,
+                windMS: [
+                  aero.windMS[0] + uniform(-25, 25),
+                  aero.windMS[1] + uniform(-25, 25),
+                  aero.windMS[2],
+                ],
+              }
+              : undefined,
+          }
+          : undefined,
+      };
+    },
+    [site, hazards, effectiveEngine, wasmSeed, dispersion],
   );
   const solution = useMemo(() => solvePoweredDescent6Dof(config), [config]);
   const [edgeMetrics, setEdgeMetrics] = useState<EdgeDescentMetrics | null>(null);
@@ -460,7 +511,20 @@ function PoweredDescent6DofCard() {
         {engine === 'api' && edgeError && (
           <div className="hint-note">EDGE API UNAVAILABLE ({edgeError}) · LOCAL SOLVER REMAINS AUTHORITATIVE</div>
         )}
-        <Descent3DView solution={solution} hazards={hazards} />
+        <Descent3DView
+          solution={solution}
+          hazards={hazards}
+          atmosphere={site.config.environment?.atmosphere}
+          aero={site.config.environment?.aero}
+          tiltMaxDeg={site.config.limits.tiltMaxDeg}
+        />
+        <div className="toggle-row">
+          <span>
+            <b>3σ HARSH DISPERSION REPLAY</b>
+            <small>Entry state, mass, density and crosswind perturbed; the free-final-time solver re-converges live.</small>
+          </span>
+          <Switch checked={dispersion} onCheckedChange={setDispersion} aria-label="Toggle harsh dispersion replay" />
+        </div>
         <div className="toggle-row">
           <span>
             <b>LIDAR / DEM HAZARD FIELD</b>

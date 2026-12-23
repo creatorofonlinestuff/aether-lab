@@ -1,11 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import type { Descent6DofSolution, TerrainHazard } from '../sim/poweredDescent6dof';
+import { dragAccelerationAt, type AeroModel, type AtmosphereModel, type Descent6DofSolution, type TerrainHazard } from '../sim/poweredDescent6dof';
 
 interface Descent3DViewProps {
   solution: Descent6DofSolution;
   hazards: TerrainHazard[];
+  /** Atmosphere for the live drag-force readout, when the site has one. */
+  atmosphere?: AtmosphereModel;
+  aero?: AeroModel;
+  /** Tilt safety wall drawn as a cone around the local vertical. */
+  tiltMaxDeg?: number;
 }
 
 interface SceneHandles {
@@ -18,6 +23,7 @@ interface SceneHandles {
   thrustArrow: THREE.ArrowHelper;
   rcs: THREE.Mesh[];
   slosh: THREE.Mesh;
+  tiltCone: THREE.Mesh;
   frame: number;
   dispose: () => void;
 }
@@ -37,7 +43,7 @@ function toWorld(vector: readonly [number, number, number]): THREE.Vector3 {
 
 const ENU_TO_WORLD = new THREE.Quaternion(-Math.SQRT1_2, 0, 0, Math.SQRT1_2);
 
-export function Descent3DView({ solution, hazards }: Descent3DViewProps) {
+export function Descent3DView({ solution, hazards, atmosphere, aero, tiltMaxDeg = 25 }: Descent3DViewProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const handlesRef = useRef<SceneHandles | null>(null);
   const [index, setIndex] = useState(0);
@@ -134,6 +140,28 @@ export function Descent3DView({ solution, hazards }: Descent3DViewProps) {
     padRing.position.y = 2;
     scene.add(padRing);
 
+    // Tilt safety wall: an open cone around the local vertical, apex at the
+    // vehicle and half-angle equal to the tilt limit.
+    const coneHeight = 1400;
+    const coneGeometry = new THREE.CylinderGeometry(
+      Math.tan((tiltMaxDeg * Math.PI) / 180) * coneHeight,
+      0,
+      coneHeight,
+      40,
+      1,
+      true,
+    );
+    coneGeometry.translate(0, coneHeight / 2, 0);
+    const tiltCone = new THREE.Mesh(
+      coneGeometry,
+      new THREE.MeshBasicMaterial({ color: 0xffb454, transparent: true, opacity: 0.05, side: THREE.DoubleSide, depthWrite: false }),
+    );
+    tiltCone.add(new THREE.LineSegments(
+      new THREE.EdgesGeometry(coneGeometry, 28),
+      new THREE.LineBasicMaterial({ color: 0xffb454, transparent: true, opacity: 0.28 }),
+    ));
+    scene.add(tiltCone);
+
     const trajectory = new THREE.Line(
       new THREE.BufferGeometry().setFromPoints(trajectoryPoints),
       new THREE.LineBasicMaterial({ color: 0x62d9ef }),
@@ -222,6 +250,7 @@ export function Descent3DView({ solution, hazards }: Descent3DViewProps) {
       thrustArrow,
       rcs,
       slosh,
+      tiltCone,
       frame,
       dispose: () => {
         disposed = true;
@@ -276,6 +305,7 @@ export function Descent3DView({ solution, hazards }: Descent3DViewProps) {
       puff.scale.setScalar(0.6 + 1.1 * torqueRatio);
     });
     handles.slosh.position.set(node.sloshM[0] * 4, node.sloshM[1] * 4, 10);
+    handles.tiltCone.position.copy(position);
   }, [index, node]);
 
   // Playback clock.
@@ -299,18 +329,28 @@ export function Descent3DView({ solution, hazards }: Descent3DViewProps) {
   }, [playing, speed, lastIndex]);
 
   const altitudeKm = node.positionM[2] / 1000;
-  const speedMs = Math.hypot(node.velocityMS[0], node.velocityMS[1], node.velocityMS[2]);
+  const verticalSpeedMs = node.velocityMS[2];
+  const horizontalSpeedMs = Math.hypot(node.velocityMS[0], node.velocityMS[1]);
   const clearance = Number.isFinite(node.hazardClearanceM) ? `${node.hazardClearanceM.toFixed(0)} m` : 'CLEAR';
+  const dragN = useMemo(() => {
+    if (!atmosphere || !aero) return 0;
+    const acceleration = dragAccelerationAt(node.positionM, node.velocityMS, node.massKg, atmosphere, aero);
+    return Math.hypot(acceleration[0], acceleration[1], acceleration[2]) * node.massKg;
+  }, [node, atmosphere, aero]);
   const hud = useMemo(
-    () => [
+    () => ([
       ['t', `${node.tS.toFixed(0)} s`],
       ['alt', `${altitudeKm.toFixed(2)} km`],
-      ['speed', `${speedMs.toFixed(1)} m/s`],
-      ['throttle', `${(node.throttle * 100).toFixed(0)}%`],
-      ['tilt', `${node.tiltDeg.toFixed(1)}°`],
+      ['vv', `${verticalSpeedMs.toFixed(1)} m/s`],
+      ['vh', `${horizontalSpeedMs.toFixed(1)} m/s`],
+      ['thrust', `${(node.thrustMagnitudeN / 1000).toFixed(1)} kN`],
+      ...(atmosphere ? [['drag', `${(dragN / 1000).toFixed(1)} kN`]] : []),
+      ['tilt', `${node.tiltDeg.toFixed(1)} / ${tiltMaxDeg}°`],
+      ['mass', `${node.massKg.toFixed(0)} kg`],
+      ['miss', `${solution.terminalMissCm.toFixed(1)} cm`],
       ['clearance', clearance],
-    ],
-    [node, altitudeKm, speedMs, clearance],
+    ] as Array<[string, string]>),
+    [node, altitudeKm, verticalSpeedMs, horizontalSpeedMs, dragN, atmosphere, tiltMaxDeg, clearance, solution.terminalMissCm],
   );
 
   return (
@@ -338,7 +378,7 @@ export function Descent3DView({ solution, hazards }: Descent3DViewProps) {
           aria-label="Descent timeline scrubber"
         />
         <span className="timeline-readout">{node.tS.toFixed(0)} / {solution.horizonS.toFixed(0)} s</span>
-        {[1, 5].map((rate) => (
+        {[1, 5, 20, 50].map((rate) => (
           <button key={rate} type="button" className={`timeline-button${speed === rate ? ' active' : ''}`} onClick={() => setSpeed(rate)}>
             {rate}×
           </button>
