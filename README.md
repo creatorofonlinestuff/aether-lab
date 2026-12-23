@@ -261,7 +261,39 @@ SGP4/SDP4 formulation, each asserted against `shared/sgp4-vectors.json`
   `sheetScrollWidth = 389` against `clientWidth = 389` (zero horizontal
   overflow) and **zero console/WebGL errors**.
 - The 3D covariance-ellipsoid / RTN-triad / trajectory-ghosting viewport
-  upgrades were not completed in this sprint.
+  upgrades were not completed in that sprint; the RTN viewport now ships in
+  Level 9.
+
+## Level 9 · RTN Conjunction Workbench, HIL Replay & Unified Solver API
+
+- **RTN encounter engine** (`src/sim/rtnConjunction.ts`) - instantaneous
+  Radial-Transverse-Normal frame with the transport-theorem relative velocity
+  (`dv_RTN = Q(dv_ECI - ω × dr_ECI)`), Brent TCA root finding on SGP4/SDP4 arcs,
+  3D B-plane covariance projection and Gauss-Legendre collision probability,
+  and a minimum-Δv Clohessy-Wiltshire avoidance burn. Parity ports in Rust
+  (`rust-orbital/src/rtn_conjunction.rs`), Python
+  (`api/py/rtn_conjunction.py`) and Go (`internal/rtnconjunction`) are all
+  checked against `shared/rtn-conjunction-vectors.json`.
+- **3D RTN encounter viewport** (`src/components/Rtn3DView.tsx`) - primary asset
+  at the RTN origin with velocity/nadir axes, secondary relative-trajectory
+  ribbon, 1σ/3σ covariance ellipses and B-plane encounter disk at TCA,
+  hard-body keep-out sphere and a post-avoidance ghost miss marker, with live
+  Pc / miss / relative-speed readouts.
+- **Closed-loop HIL replay** (`Descent3DView`) - live telemetry strip
+  (altitude, vertical and horizontal velocity, thrust vs drag force, tilt
+  against the safety wall, mass, terminal miss, hazard clearance), the tilt
+  cone envelope, 1×-50× playback, and a 3σ harsh-dispersion replay toggle that
+  re-solves the perturbed descent live.
+- **Unified solver endpoint** (`POST /api/solve`) - `kind: "conjunction"`
+  screens TLE pairs through the RTN engine, `kind: "descent"` delegates to the
+  6-DOF solver; both return `X-Solver-Runtime` and `X-Solve-Ms` headers with
+  structured 400 diagnostics for malformed input.
+
+| Check | Result |
+| --- | --- |
+| RTN parity across TS / Rust / Python / Go (`shared/rtn-conjunction-vectors.json`) | RTN ≤ 1e-7 km, TCA ≤ 1e-4 s, Pc ≤ 1e-6 relative, CAM Δv ≤ 1e-7 km/s |
+| 6-DOF 250-run harsh dispersion | **100 %** gate pass (Moon/Mars/Earth 100 %), max miss 0.074 m |
+| Visual audit 1440×900 / 390×844 | 0 px overflow, 0 page errors |
 
 ## Polyglot architecture
 

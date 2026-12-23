@@ -16,6 +16,8 @@ const sheets = [
   { key: 'd', id: 'docking' },
   { key: 'g', id: 'gnc', tabs: ['ENTRY', 'FAULTS', 'CO-PILOT', 'AUDIO'] },
   { key: 'p', id: 'porkchop' },
+  { key: 's', id: 'swarm', tabs: ['CONJUNCTION'] },
+  { key: 'c', id: 'cislunar' },
   { key: 'v', id: 'vault' },
 ];
 
