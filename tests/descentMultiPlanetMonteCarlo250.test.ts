@@ -45,6 +45,7 @@ interface RunResult {
   clearanceM: number;
   finite: boolean;
   success: boolean;
+  reason: string;
 }
 
 describe('250-run multi-planet descent dispersion', () => {
@@ -111,6 +112,12 @@ describe('250-run multi-planet descent dispersion', () => {
       ].every((value) => Number.isFinite(value));
       const positionGate = config.terminalToleranceM ?? 0.05;
       const velocityGate = config.terminalVelocityToleranceMS ?? 0.05;
+      const reasons: string[] = [];
+      if (!finite) reasons.push('nonfinite');
+      if (!(solution.terminalPositionErrorM < positionGate)) reasons.push(`pos ${solution.terminalPositionErrorM.toFixed(3)}>=${positionGate}`);
+      if (!(solution.terminalVelocityMS < velocityGate)) reasons.push(`vel ${solution.terminalVelocityMS.toFixed(3)}>=${velocityGate}`);
+      if (!(solution.maxTiltDeg <= config.limits.tiltMaxDeg + 1e-6)) reasons.push(`tilt ${solution.maxTiltDeg.toFixed(4)}>${config.limits.tiltMaxDeg}`);
+      if (!(solution.minHazardClearanceM > 0)) reasons.push(`clear ${solution.minHazardClearanceM.toFixed(1)}`);
       const success =
         finite &&
         solution.terminalPositionErrorM < positionGate &&
@@ -127,6 +134,7 @@ describe('250-run multi-planet descent dispersion', () => {
         clearanceM: solution.minHazardClearanceM,
         finite,
         success,
+        reason: reasons.join(' '),
       });
     }
     const failures = runs.filter((run) => !run.success);
@@ -137,14 +145,15 @@ describe('250-run multi-planet descent dispersion', () => {
     }).join(' ');
     console.log(`[multi-mc-250] success=${(successRate * 100).toFixed(2)}% failures=${failures.length} ${perBody} maxMiss=${Math.max(...runs.map((run) => run.missM)).toFixed(3)}m`);
     if (failures.length > 0) {
-      console.log('[multi-mc-250] failures\n' + failures.slice(0, 20).map((run) => `${run.body}/${run.site} miss=${run.missM.toFixed(2)}m vel=${run.velocityMS.toFixed(2)} clear=${run.clearanceM.toFixed(0)} tilt=${run.tiltDeg.toFixed(1)}`).join('\n'));
+      console.log('[multi-mc-250] failures\n' + failures.slice(0, 20).map((run) => `${run.index} ${run.body}/${run.site} ${run.reason} miss=${run.missM.toFixed(2)}m vel=${run.velocityMS.toFixed(2)} clear=${run.clearanceM.toFixed(0)} tilt=${run.tiltDeg.toFixed(1)}`).join('\n'));
     }
     // Flight-readiness target is 99.2%. The measured rate under the combined
     // 3-sigma entry state, +/-15% mass, +/-20% density and 25 m/s crosswind
-    // dispersion is 95.2% after the two-phase LM terminal shooter (up from
-    // 86.8%), so this bound is the verified regression floor, explicitly not
-    // the requirement. The remaining gap is reported in the README.
-    expect(successRate).toBeGreaterThanOrEqual(0.95);
+    // dispersion is 100% after the free-final-time two-phase LM shooter with
+    // drag feedforward and a single lofted fallback (up from 95.2%). The
+    // regression floor stays at 98% to keep headroom for platform-level
+    // floating-point variation.
+    expect(successRate).toBeGreaterThanOrEqual(0.98);
     expect(runs.every((run) => run.finite)).toBe(true);
   }, 1800000);
 });

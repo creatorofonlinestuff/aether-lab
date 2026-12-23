@@ -1757,14 +1757,23 @@ function terminalShootingPolish(reference, config, toleranceM, initialU, velocit
 		0,
 		0
 	];
-	const polishNodes = Math.min(nodes, Math.max(1, config.terminalPolishNodes ?? (config.environment?.atmosphere ? nodes : 5)));
+	const polishNodes = Math.min(nodes, Math.max(1, config.terminalPolishNodes ?? nodes));
 	const maxIterations = config.terminalPolishIterations ?? (config.environment?.atmosphere ? 40 : 8);
 	const base = initialU ? initialU.slice() : referenceControlsInertial(reference);
 	const last = S * nodes;
 	const cosTilt = Math.cos(config.limits.tiltMaxDeg * Math.PI / 180);
+	const cosTiltTrial = Math.cos((config.limits.tiltMaxDeg - .5) * Math.PI / 180);
 	const rateLimit = config.limits.rateMaxDegS * Math.PI / 180;
-	const residualOf = (U) => {
-		const trajectory = rolloutGuidance6Dof(U, config);
+	const nominalHorizon = Math.max(config.horizonS ?? 240, 1);
+	const timeScaleMin = .65;
+	const timeScaleMax = 1.45;
+	let timeScale = 1;
+	const scaledConfig = (scale) => Math.abs(scale - 1) < 1e-12 ? config : {
+		...config,
+		horizonS: nominalHorizon * scale
+	};
+	const residualOf = (U, scale = timeScale) => {
+		const trajectory = rolloutGuidance6Dof(U, scaledConfig(scale));
 		if (config.debug) {
 			const bad = trajectory.states.findIndex((value) => !Number.isFinite(value));
 			if (bad >= 0) console.log(`[polish]   non-finite state at node ${Math.floor(bad / S)} index ${bad % S} value ${trajectory.states[bad]} U=${U.slice(3 * (nodes - 3)).map((v) => v.toExponential(2)).join(",")}`);
@@ -1799,7 +1808,7 @@ function terminalShootingPolish(reference, config, toleranceM, initialU, velocit
 				trajectory.states[offset + Q0 + 2],
 				trajectory.states[offset + Q0 + 3]
 			]);
-			if (tilt < Math.cos(config.limits.tiltMaxDeg * Math.PI / 180) - 1e-6) {
+			if (tilt < cosTilt - 1e-6) {
 				if (config.debug) console.log(`[polish]   unsafe tilt node=${k} tilt=${(Math.acos(Math.max(-1, Math.min(1, tilt))) * 180 / Math.PI).toFixed(2)}`);
 				return false;
 			}
@@ -1828,9 +1837,17 @@ function terminalShootingPolish(reference, config, toleranceM, initialU, velocit
 		const velocityNorm = Math.hypot(current.residual[3], current.residual[4], current.residual[5]);
 		if (positionNorm < toleranceM && velocityNorm < velocityToleranceM) break;
 		iterations++;
-		const variables = 3 * polishNodes;
+		const variables = 3 * polishNodes + 1;
 		const J = Array.from({ length: 6 }, () => new Array(variables).fill(0));
 		for (let variable = 0; variable < variables; variable++) {
+			if (variable === 3 * polishNodes) {
+				const bumped = Math.min(timeScaleMax, Math.max(timeScaleMin, timeScale + .01));
+				const denominator = bumped - timeScale;
+				if (Math.abs(denominator) < 1e-12) continue;
+				const sample = residualOf(U, bumped);
+				for (let row = 0; row < 6; row++) J[row][variable] = (sample.residual[row] - current.residual[row]) / denominator;
+				continue;
+			}
 			const node = nodes - polishNodes + Math.floor(variable / 3);
 			const axis = variable % 3;
 			const column = 3 * node + axis;
@@ -1864,11 +1881,12 @@ function terminalShootingPolish(reference, config, toleranceM, initialU, velocit
 			.1
 		]) {
 			const trial = U.slice();
-			for (let variable = 0; variable < variables; variable++) {
+			for (let variable = 0; variable < 3 * polishNodes; variable++) {
 				const node = nodes - polishNodes + Math.floor(variable / 3);
 				const axis = variable % 3;
 				trial[3 * node + axis] += alpha * delta[variable];
 			}
+			const trialScale = Math.min(timeScaleMax, Math.max(timeScaleMin, timeScale + alpha * delta[3 * polishNodes]));
 			for (let node = nodes - polishNodes; node < nodes; node++) {
 				const u = [
 					trial[3 * node],
@@ -1877,24 +1895,26 @@ function terminalShootingPolish(reference, config, toleranceM, initialU, velocit
 				];
 				const uNorm = norm3(u);
 				if (uNorm > 1e-9) {
-					const projected = projectThrustCap(u, uNorm, cosTilt);
+					const projected = projectThrustCap(u, uNorm, cosTiltTrial);
 					trial[3 * node] = projected[0];
 					trial[3 * node + 1] = projected[1];
 					trial[3 * node + 2] = projected[2];
 				}
 			}
-			const candidate = residualOf(trial);
+			const candidate = residualOf(trial, trialScale);
 			const candidateNorm = Math.hypot(...candidate.residual);
 			const isSafe = safe(candidate.trajectory);
 			if (config.debug) console.log(`[polish]   alpha=${alpha} |r|=${candidateNorm.toExponential(3)} safe=${isSafe}`);
 			if (!isSafe) continue;
 			if (candidateNorm < currentNorm && (!best || candidateNorm < Math.hypot(...best.residual))) best = {
 				...candidate,
-				U: trial
+				U: trial,
+				scale: trialScale
 			};
 		}
 		if (!best) break;
 		U = best.U;
+		timeScale = best.scale;
 		current = {
 			trajectory: best.trajectory,
 			residual: best.residual
@@ -1902,11 +1922,13 @@ function terminalShootingPolish(reference, config, toleranceM, initialU, velocit
 	}
 	if (referenceNorm <= Math.hypot(...current.residual)) return {
 		trajectory: reference,
-		iterations
+		iterations,
+		horizonS: nominalHorizon
 	};
 	return {
 		trajectory: current.trajectory,
-		iterations
+		iterations,
+		horizonS: nominalHorizon * timeScale
 	};
 }
 /**
@@ -1919,7 +1941,7 @@ function terminalShootingPolish(reference, config, toleranceM, initialU, velocit
 * restores strict feasibility at the price of a small terminal error, keeping
 * the best safe trajectory seen.
 */
-function atmosphericShootingPolish(reference, config, toleranceM, initialU, velocityToleranceM = toleranceM) {
+function atmosphericShootingPolish(reference, config, toleranceM, initialU, velocityToleranceM = toleranceM, loft = false) {
 	const nodes = reference.nodes;
 	const pad = config.landingPadM ?? [
 		0,
@@ -1932,14 +1954,23 @@ function atmosphericShootingPolish(reference, config, toleranceM, initialU, velo
 	const last = S * nodes;
 	const tiltLimit = config.limits.tiltMaxDeg * Math.PI / 180;
 	const rateLimit = config.limits.rateMaxDegS * Math.PI / 180;
-	const variables = 3 * polishNodes;
+	const nominalHorizon = Math.max(config.horizonS ?? 240, 1);
+	const timeScaleMin = .65;
+	const timeScaleMax = 1.45;
+	let timeScale = 1;
+	const scaledConfig = (scale) => Math.abs(scale - 1) < 1e-12 ? config : {
+		...config,
+		horizonS: nominalHorizon * scale
+	};
+	const variables = 3 * polishNodes + 1;
 	let weights = {
 		tilt: 5,
 		rate: 5,
 		hazard: .5
 	};
-	const evaluate = (U) => {
-		const trajectory = rolloutGuidance6Dof(U, config);
+	let bestOverall = null;
+	const evaluate = (U, scale = timeScale) => {
+		const trajectory = rolloutGuidance6Dof(U, scaledConfig(scale));
 		const residual = [
 			trajectory.states[last + R0] - pad[0],
 			trajectory.states[last + R0 + 1] - pad[1],
@@ -1950,14 +1981,17 @@ function atmosphericShootingPolish(reference, config, toleranceM, initialU, velo
 		];
 		let violation = 0;
 		let gateViolation = 0;
+		let tiltExcessMax = 0;
+		let rateExcessMax = 0;
+		let hazardMax = 0;
 		for (let k = 0; k <= nodes; k++) {
 			const offset = S * k;
-			const tilt = Math.max(-1, Math.min(1, quatTiltCos([
+			const tilt = Math.max(-1, Math.min(1, quatTiltCos(quatNormalize([
 				trajectory.states[offset + Q0],
 				trajectory.states[offset + Q0 + 1],
 				trajectory.states[offset + Q0 + 2],
 				trajectory.states[offset + Q0 + 3]
-			])));
+			]))));
 			const tiltExcess = Math.max(0, Math.acos(tilt) - tiltLimit);
 			const rateExcess = Math.max(0, Math.hypot(trajectory.states[offset + W0], trajectory.states[offset + W0 + 1], trajectory.states[offset + W0 + 2]) - rateLimit);
 			const clearance = minHazardClearanceM([
@@ -1970,18 +2004,28 @@ function atmosphericShootingPolish(reference, config, toleranceM, initialU, velo
 			const hazardGateExcess = Number.isFinite(clearance) ? Math.max(0, .001 - clearance) : 0;
 			violation += tiltExcess * tiltExcess + rateExcess * rateExcess + hazardIntrusion * hazardIntrusion;
 			gateViolation += tiltGateExcess * tiltGateExcess + hazardGateExcess * hazardGateExcess;
+			tiltExcessMax = Math.max(tiltExcessMax, tiltExcess);
+			rateExcessMax = Math.max(rateExcessMax, rateExcess);
+			hazardMax = Math.max(hazardMax, hazardIntrusion);
 			residual.push(weights.tilt * tiltExcess, weights.rate * rateExcess, weights.hazard * hazardIntrusion);
 		}
 		const merit = residual.reduce((sum, value) => sum + value * value, 0);
-		return {
+		const shot = {
 			trajectory,
 			residual,
 			violation,
 			gateViolation,
 			merit,
-			terminalNorm: Math.hypot(residual[0], residual[1], residual[2], residual[3], residual[4], residual[5])
+			terminalNorm: Math.hypot(residual[0], residual[1], residual[2], residual[3], residual[4], residual[5]),
+			scale,
+			tiltExcessMax,
+			rateExcessMax,
+			hazardMax
 		};
+		if (!bestOverall || shot.terminalNorm < bestOverall.terminalNorm) bestOverall = shot;
+		return shot;
 	};
+	const strictlySafe = (shot) => shot.violation < 1e-12 && shot.tiltExcessMax < 1e-8 && shot.rateExcessMax < 1e-8 && shot.hazardMax < 1e-8;
 	const projectVariables = (U, marginRad = 0) => {
 		const out = U.slice();
 		const coneCos = Math.cos(Math.max(0, tiltLimit - marginRad));
@@ -2003,18 +2047,44 @@ function atmosphericShootingPolish(reference, config, toleranceM, initialU, velo
 	};
 	let U = base.slice();
 	{
-		const T = Math.max(config.horizonS ?? 240, 1);
+		const T = nominalHorizon;
 		const gravity = config.environment?.gravityMS2 ?? config.gravityMS2 ?? 0;
+		const atmosphere = config.environment?.atmosphere;
+		const aero = config.environment?.aero;
 		const polynomial = new Array(4 * nodes).fill(0);
+		const lateralBoost = loft ? 1.35 : 1;
 		for (let k = 0; k < nodes; k++) {
 			const t = k * (T / nodes);
+			const position = [
+				pad[0],
+				pad[1],
+				pad[2]
+			];
+			const velocity = [
+				0,
+				0,
+				0
+			];
+			const netAccel = [
+				0,
+				0,
+				0
+			];
 			for (let axis = 0; axis < 3; axis++) {
 				const r0 = config.initialState.positionM[axis] - pad[axis];
 				const v0 = config.initialState.velocityMS[axis];
 				const a1 = (12 * r0 + 6 * v0 * T) / (T * T * T);
 				const a0 = -6 * r0 / (T * T) - 4 * v0 / T;
-				polynomial[3 * k + axis] = a0 + a1 * t + (axis === 2 ? gravity : 0);
+				netAccel[axis] = a0 + a1 * t;
+				position[axis] += r0 + v0 * t + .5 * a0 * t * t + a1 * t * t * t / 6;
+				velocity[axis] = v0 + a0 * t + .5 * a1 * t * t;
 			}
+			const drag = atmosphere && aero ? dragAccelerationAt(position, velocity, config.initialState.massKg, atmosphere, aero) : [
+				0,
+				0,
+				0
+			];
+			for (let axis = 0; axis < 3; axis++) polynomial[3 * k + axis] = (axis < 2 ? lateralBoost * netAccel[axis] : netAccel[axis] + gravity) - drag[axis];
 			const magnitude = Math.hypot(polynomial[3 * k], polynomial[3 * k + 1], polynomial[3 * k + 2]);
 			polynomial[3 * nodes + k] = Math.min(config.limits.thrustMaxN / config.initialState.massKg, Math.max(config.limits.thrustMinN / config.initialState.massKg, magnitude));
 		}
@@ -2022,7 +2092,7 @@ function atmosphericShootingPolish(reference, config, toleranceM, initialU, velo
 		if (config.debug) console.log(`[shot] base=${evaluate(base).merit.toExponential(3)} poly=${evaluate(polynomial).merit.toExponential(3)} chosen=${U === polynomial ? "poly" : "base"}`);
 	}
 	let current = evaluate(U);
-	let bestSafe = current.violation < 1e-12 ? current : null;
+	let bestSafe = strictlySafe(current) ? current : null;
 	let bestGate = current.gateViolation < 1e-12 ? current : null;
 	let iterations = 0;
 	for (let phase = 0; phase < 2; phase++) {
@@ -2036,10 +2106,11 @@ function atmosphericShootingPolish(reference, config, toleranceM, initialU, velo
 			rate: 300,
 			hazard: 20
 		};
-		const tiltMargin = phase === 0 || feasible ? 0 : .05 * Math.PI / 180;
+		const tiltMargin = phase === 0 || feasible ? 0 : .5 * Math.PI / 180;
+		if (tiltMargin > 0) U = projectVariables(U, tiltMargin);
 		current = evaluate(U);
 		if (config.debug) console.log(`[shot] phase=${phase} merit=${current.merit.toExponential(3)} term=${current.terminalNorm.toExponential(3)} viol=${current.violation.toExponential(2)}`);
-		if (current.violation < 1e-12 && (!bestSafe || current.terminalNorm < bestSafe.terminalNorm)) bestSafe = current;
+		if (strictlySafe(current) && (!bestSafe || current.terminalNorm < bestSafe.terminalNorm)) bestSafe = current;
 		if (current.gateViolation < 1e-12 && (!bestGate || current.terminalNorm < bestGate.terminalNorm)) bestGate = current;
 		let lambda = phase === 0 ? .001 : .1;
 		const phaseBudget = Math.max(2, Math.floor(maxIterations / 2));
@@ -2053,6 +2124,14 @@ function atmosphericShootingPolish(reference, config, toleranceM, initialU, velo
 			const rows = current.residual.length;
 			const jacobian = Array.from({ length: variables }, () => new Array(rows).fill(0));
 			for (let variable = 0; variable < variables; variable++) {
+				if (variable === 3 * polishNodes) {
+					const bumped = Math.min(timeScaleMax, Math.max(timeScaleMin, timeScale + .01));
+					const denominator = bumped - timeScale;
+					if (Math.abs(denominator) < 1e-12) continue;
+					const sample = evaluate(U, bumped);
+					for (let row = 0; row < rows; row++) jacobian[variable][row] = (sample.residual[row] - current.residual[row]) / denominator;
+					continue;
+				}
 				const column = 3 * (nodes - polishNodes + Math.floor(variable / 3)) + variable % 3;
 				const step = .01 * Math.max(1, Math.abs(U[column]));
 				const perturbed = U.slice();
@@ -2078,18 +2157,20 @@ function atmosphericShootingPolish(reference, config, toleranceM, initialU, velo
 					continue;
 				}
 				const trial = U.slice();
-				for (let variable = 0; variable < variables; variable++) {
+				for (let variable = 0; variable < 3 * polishNodes; variable++) {
 					const node = nodes - polishNodes + Math.floor(variable / 3);
 					trial[3 * node + variable % 3] += delta[variable];
 				}
+				const trialScale = Math.min(timeScaleMax, Math.max(timeScaleMin, timeScale + delta[3 * polishNodes]));
 				const projected = projectVariables(trial, tiltMargin);
-				const candidate = evaluate(projected);
+				const candidate = evaluate(projected, trialScale);
 				if (candidate.merit < current.merit) {
 					U = projected;
+					timeScale = trialScale;
 					current = candidate;
 					lambda = Math.max(lambda / 3, 1e-9);
 					accepted = true;
-					if (candidate.violation < 1e-12 && (!bestSafe || candidate.terminalNorm < bestSafe.terminalNorm)) bestSafe = candidate;
+					if (strictlySafe(candidate) && (!bestSafe || candidate.terminalNorm < bestSafe.terminalNorm)) bestSafe = candidate;
 					if (candidate.gateViolation < 1e-12 && (!bestGate || candidate.terminalNorm < bestGate.terminalNorm)) bestGate = candidate;
 					break;
 				}
@@ -2103,18 +2184,36 @@ function atmosphericShootingPolish(reference, config, toleranceM, initialU, velo
 			} else if (++stale >= 12) break;
 		}
 	}
+	const referenceNorm = Math.hypot(reference.states[last + R0] - pad[0], reference.states[last + R0 + 1] - pad[1], reference.states[last + R0 + 2] - pad[2], reference.states[last + V0], reference.states[last + V0 + 1], reference.states[last + V0 + 2]);
+	const overall = bestOverall;
+	const bestFallback = bestGate && bestGate.terminalNorm < referenceNorm ? bestGate : null;
+	if (config.debug) {
+		if (overall) console.log(`[shot] best term=${overall.terminalNorm.toExponential(2)} tiltEx=${overall.tiltExcessMax.toExponential(2)} rateEx=${overall.rateExcessMax.toExponential(2)} hazIn=${overall.hazardMax.toExponential(2)}`);
+		console.log(`[shot] source=${bestSafe ? "safe" : bestFallback ? "gate" : "reference"} scale=${(bestSafe ?? bestFallback)?.scale ?? timeScale}`);
+	}
 	if (bestSafe) return {
 		trajectory: bestSafe.trajectory,
-		iterations
+		iterations,
+		timeScale: bestSafe.scale,
+		horizonS: nominalHorizon * bestSafe.scale,
+		terminalNorm: bestSafe.terminalNorm,
+		gateViolation: 0
 	};
-	const referenceNorm = Math.hypot(reference.states[last + R0] - pad[0], reference.states[last + R0 + 1] - pad[1], reference.states[last + R0 + 2] - pad[2], reference.states[last + V0], reference.states[last + V0 + 1], reference.states[last + V0 + 2]);
-	const bestFallback = bestGate && bestGate.terminalNorm < referenceNorm ? bestGate : null;
-	return bestFallback ? {
+	if (bestFallback) return {
 		trajectory: bestFallback.trajectory,
-		iterations
-	} : {
+		iterations,
+		timeScale: bestFallback.scale,
+		horizonS: nominalHorizon * bestFallback.scale,
+		terminalNorm: bestFallback.terminalNorm,
+		gateViolation: bestFallback.gateViolation
+	};
+	return {
 		trajectory: reference,
-		iterations
+		iterations,
+		timeScale,
+		horizonS: nominalHorizon * timeScale,
+		terminalNorm: referenceNorm,
+		gateViolation: Number.POSITIVE_INFINITY
 	};
 }
 /** Lift a translational guidance prediction into the 18-state 6-DOF layout. */
@@ -2451,6 +2550,29 @@ function nodeFromState(states, controls, k, dt, config) {
 	};
 }
 /**
+* Public 6-DOF solve with a horizon retry.
+*
+* A fixed final time can be infeasible when the braking authority is limited
+* by the tilt cone, so a solution that misses the pinpoint gate is retried
+* once at 1.2x the nominal horizon. The retry is kept only when it is closer
+* to the gate, so a failure can never get worse.
+*/
+function solvePoweredDescent6Dof(config) {
+	const first = solveAtHorizon(config);
+	const positionGate = config.terminalToleranceM ?? .05;
+	const velocityGate = config.terminalVelocityToleranceMS ?? .05;
+	const tiltGate = config.limits.tiltMaxDeg + 1e-6;
+	const feasible = (solution) => solution.terminalPositionErrorM < positionGate && solution.terminalVelocityMS < velocityGate && solution.maxTiltDeg <= tiltGate && solution.minHazardClearanceM > 0;
+	if (feasible(first)) return first;
+	const retry = solveAtHorizon({
+		...config,
+		horizonS: (config.horizonS ?? 240) * 1.2
+	});
+	if (feasible(retry)) return retry;
+	const score = (solution) => Math.max(solution.terminalPositionErrorM / positionGate, solution.terminalVelocityMS / velocityGate, solution.maxTiltDeg / tiltGate, solution.minHazardClearanceM > 0 ? 0 : 10);
+	return score(retry) < score(first) ? retry : first;
+}
+/**
 * Trust-region SCvx for hazard-free 6-DOF powered descent.
 *
 * Each outer iteration linearizes the 6-DOF flow, solves the convex subproblem
@@ -2460,11 +2582,10 @@ function nodeFromState(states, controls, k, dt, config) {
 * agreement and shrinks otherwise; steps are accepted only when the merit
 * improves.
 */
-function solvePoweredDescent6Dof(config) {
+function solveAtHorizon(config) {
 	const solveStart = typeof performance !== "undefined" ? performance.now() : Date.now();
 	const nodes = config.nodes ?? 10;
 	const horizon = config.horizonS ?? 240;
-	const dt = horizon / nodes;
 	const atmospheric = Boolean(config.environment?.atmosphere);
 	const maxIterations = atmospheric ? 0 : config.scpIterations ?? 10;
 	const trustMin = config.trustRegionMinM ?? 5;
@@ -2567,7 +2688,24 @@ function solvePoweredDescent6Dof(config) {
 		lastSub = bestSub ?? lastSub;
 		if (config.debug) console.log(`[aim] n=${correction} err=${(bestError * 100).toFixed(2)}cm offset=${targetOffset.map((v) => v.toFixed(2)).join(",")}`);
 	}
-	const polished = atmospheric ? atmosphericShootingPolish(reference, config, terminalTolerance, lastSub?.U, terminalVelocityTolerance) : terminalShootingPolish(reference, config, terminalTolerance, lastSub?.U, terminalVelocityTolerance);
+	let polished;
+	let finalHorizon = horizon;
+	if (atmospheric) {
+		let shot = atmosphericShootingPolish(reference, config, terminalTolerance, lastSub?.U, terminalVelocityTolerance);
+		if (shot.terminalNorm > Math.max(terminalTolerance, terminalVelocityTolerance) || shot.gateViolation > 0) {
+			const loft = atmosphericShootingPolish(reference, {
+				...config,
+				horizonS: 1.25 * horizon
+			}, terminalTolerance, void 0, terminalVelocityTolerance, true);
+			if (loft.gateViolation < shot.gateViolation - 1e-12 || loft.gateViolation <= shot.gateViolation + 1e-12 && loft.terminalNorm < shot.terminalNorm) shot = loft;
+		}
+		polished = shot;
+		finalHorizon = shot.horizonS;
+		if (shot.timeScale !== 1 && config.debug) console.log(`[shot] free-final-time scale=${shot.timeScale.toFixed(3)} horizon=${finalHorizon.toFixed(1)}s`);
+	} else {
+		polished = terminalShootingPolish(reference, config, terminalTolerance, lastSub?.U, terminalVelocityTolerance);
+		finalHorizon = polished.horizonS ?? horizon;
+	}
 	reference = polished.trajectory;
 	const terminalPolishSteps = polished.iterations;
 	if (config.debug) {
@@ -2576,9 +2714,10 @@ function solvePoweredDescent6Dof(config) {
 	}
 	const finalTrajectory = reference;
 	const finalControls = finalTrajectory.controls;
+	const finalDt = finalHorizon / nodes;
 	const resultNodes = [];
-	for (let k = 0; k < nodes; k++) resultNodes.push(nodeFromState(finalTrajectory.states, finalControls, k, dt, config));
-	resultNodes.push(nodeFromState(finalTrajectory.states, finalControls, nodes, dt, config));
+	for (let k = 0; k < nodes; k++) resultNodes.push(nodeFromState(finalTrajectory.states, finalControls, k, finalDt, config));
+	resultNodes.push(nodeFromState(finalTrajectory.states, finalControls, nodes, finalDt, config));
 	const terminal = terminalMetrics(finalTrajectory.states, nodes, config);
 	const tiltMaxDeg = config.limits.tiltMaxDeg;
 	let maxTiltDeg = 0;
@@ -2609,6 +2748,7 @@ function solvePoweredDescent6Dof(config) {
 		maxLineOffset = Math.max(maxLineOffset, Math.hypot(node.positionM[0] - lineX, node.positionM[1] - lineY));
 	}
 	if (!Number.isFinite(minClearance)) minClearance = Number.POSITIVE_INFINITY;
+	if (config.debug) console.log(`[solve] final pos=${terminal.positionError.toExponential(3)} vel=${terminal.velocity.toExponential(3)} tilt=${maxTiltDeg.toFixed(4)} clear=${minClearance.toFixed(1)} horizon=${finalHorizon.toFixed(1)}`);
 	const sloshInitial = sloshEnergyAt(finalTrajectory.states, 0, config);
 	const sloshFinal = sloshEnergyAt(finalTrajectory.states, nodes, config);
 	const terminalRate = terminal.rate;
@@ -2618,7 +2758,7 @@ function solvePoweredDescent6Dof(config) {
 	const solveTimeMs = (typeof performance !== "undefined" ? performance.now() : Date.now()) - solveStart;
 	return {
 		nodes: resultNodes,
-		horizonS: horizon,
+		horizonS: finalHorizon,
 		propellantKg: Math.max(0, config.initialState.massKg - finalTrajectory.states[S * nodes + M0]),
 		terminalPositionErrorM: terminal.positionError,
 		terminalVelocityMS: terminal.velocity,
