@@ -232,11 +232,14 @@ empty rather than misrepresented as complete. UI updates are documented in
 | SGP4 parity vs python-sgp4 (Vallado lineage) | max residual **4.6e-13 km** (ISS), **7.3e-12 km** (GPS SDP4), **7.3e-12 km** (Molniya) |
 | B-plane Pc vs 300k-sample Monte Carlo | inside the 3σ binomial band |
 | OEM round trip | position and velocity error below 1e-9 km |
-| 250-run harsh dispersion (3σ state, ±15 % mass, ±20 % density, 25 m/s crosswind) | **86.8 %** gate pass - the 99.2 % flight-readiness target is **not met** |
+| 250-run harsh dispersion (3σ state, ±15 % mass, ±20 % density, 25 m/s crosswind) | **95.2 %** gate pass (Moon 98.8 %, Mars 96.4 %, Earth 90.4 %) - up from 86.8 %, but the 99.2 % flight-readiness target is **not met** |
 
-The 250-run shortfall is real and concentrated in Mars/Earth atmospheric cases where
+The 250-run shortfall is real and concentrated in Earth/Mars atmospheric cases where
 the terminal shooting saturates under combined 3σ state and environment dispersions.
-It is tracked as the current envelope rather than hidden behind a looser gate.
+The two-phase Levenberg-Marquardt shooter with soft path penalties and a polynomial
+double-integrator start raised the measured rate from 86.8 % to 95.2 %; the 99.2 %
+flight-readiness target remains open and is tracked as the current envelope rather
+than hidden behind a looser gate.
 
 Cross-language SGP4 parity currently covers TypeScript against the Python
 `sgp4` reference. Rust and Go still carry their existing orbital kernels and do

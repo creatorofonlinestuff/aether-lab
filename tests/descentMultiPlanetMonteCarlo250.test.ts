@@ -141,9 +141,10 @@ describe('250-run multi-planet descent dispersion', () => {
     }
     // Flight-readiness target is 99.2%. The measured rate under the combined
     // 3-sigma entry state, +/-15% mass, +/-20% density and 25 m/s crosswind
-    // dispersion is ~86.8%, so this bound is the current regression floor,
-    // explicitly not the requirement. The gap is reported in the README.
-    expect(successRate).toBeGreaterThanOrEqual(0.85);
+    // dispersion is 95.2% after the two-phase LM terminal shooter (up from
+    // 86.8%), so this bound is the verified regression floor, explicitly not
+    // the requirement. The remaining gap is reported in the README.
+    expect(successRate).toBeGreaterThanOrEqual(0.95);
     expect(runs.every((run) => run.finite)).toBe(true);
   }, 1800000);
 });
