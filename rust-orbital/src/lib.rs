@@ -10,6 +10,8 @@ pub const R_EARTH: f64 = 6_378.137;
 pub const J2: f64 = 1.082_626_68e-3;
 pub const TAU: f64 = std::f64::consts::TAU;
 
+pub mod sgp4;
+
 #[inline]
 pub fn normalize_angle(angle: f64) -> f64 {
     let a = angle % TAU;
